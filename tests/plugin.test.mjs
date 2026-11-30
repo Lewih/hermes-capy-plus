@@ -76,6 +76,52 @@ test('turnLine: snack milestones, morning coffee on the first turn, else nothing
   assert.equal(P.turnLine(2, 8), null)
 })
 
+test('December mixes snowy lines into the ambient ones (local date)', () => {
+  const dec = new Date(2026, 11, 1, 0, 0)
+  const nov = new Date(2026, 10, 30, 23, 59)
+  assert.deepEqual(P.happyLines(nov), P.HAPPY)
+  assert.deepEqual(P.sleepyLines(nov), P.SLEEPY)
+  assert.deepEqual(P.happyLines(dec), [...P.HAPPY, ...P.SNOW_HAPPY])
+  assert.deepEqual(P.sleepyLines(new Date(2026, 11, 31, 23, 59)), [...P.SLEEPY, ...P.SNOW_SLEEPY])
+  assert.deepEqual(P.happyLines(new Date(2027, 0, 1)), P.HAPPY)
+})
+
+test('seasonalLine: New Year\'s Eve from 18:00 on 31 Dec, happy new year on 1 Jan, once each', () => {
+  assert.equal(P.seasonalLine(new Date(2026, 11, 31, 17, 59), ''), null)
+  const nye = P.seasonalLine(new Date(2026, 11, 31, 18, 0), '')
+  assert.equal(nye.key, 'nye-2026')
+  assert.ok(P.NYE.includes(nye.line))
+  assert.equal(P.seasonalLine(new Date(2026, 11, 31, 23, 50), 'nye-2026'), null)
+  const ny = P.seasonalLine(new Date(2027, 0, 1, 0, 5), 'nye-2026')
+  assert.equal(ny.key, 'newyear-2027')
+  assert.ok(P.NEW_YEAR.includes(ny.line))
+  assert.equal(P.seasonalLine(new Date(2027, 0, 1, 15), 'newyear-2027'), null)
+  assert.equal(P.seasonalLine(new Date(2027, 0, 2, 9), ''), null)
+  assert.equal(P.seasonalLine(new Date(2026, 11, 24, 20), ''), null)
+})
+
+test('wiring: the New Year\'s Eve line shows once, on the first finished turn after 18:00', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: new Date(2026, 11, 31, 18, 30) })
+  const pet = await mount()
+  pet.emit('message.complete', {})
+  assert.ok(P.NYE.includes(pet.said.at(-1).text))
+  pet.emit('message.complete', {})
+  assert.ok(P.happyLines(new Date()).includes(pet.said.at(-1).text))
+  t.mock.timers.setTime(new Date(2027, 0, 1, 10, 0).getTime())
+  pet.emit('message.complete', {})
+  assert.ok(P.NEW_YEAR.includes(pet.said.at(-1).text), 'beats the morning coffee')
+})
+
+test('wiring: a snack milestone keeps its turn; the seasonal line waits for the next one', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: new Date(2026, 11, 31, 19, 0) })
+  const pet = await mount()
+  pet.store.set('tally', { day: '2026-12-31', turns: 9 })
+  pet.emit('message.complete', {})
+  assert.match(pet.said.at(-1).text, /^That's 10 tasks today/)
+  pet.emit('message.complete', {})
+  assert.ok(P.NYE.includes(pet.said.at(-1).text))
+})
+
 test('wiring: a tool remark on tool.start, then the 45 s throttle', () =>
   withClock(1e12, async clock => {
     const pet = await mount()

@@ -4,7 +4,8 @@
  * tool fails, "ZZZ…" after a quiet stretch, plus a ⌘K "Pet the capybara".
  * Also: throttled remarks on the tool being run ("sniff sniff 🔍"), a daily
  * turn tally with snack milestones, a bath after 3 failed tools in a row, a
- * morning coffee joke and a late-night "go to bed". On hosts with pointer
+ * morning coffee joke and a late-night "go to bed"; snowy lines in December, a New
+ * Year's Eve line (31 Dec from 18:00) and "Happy New Year!" (1 Jan). On hosts with pointer
  * interactions (ctx.pet.onInteract): "SQUEAK!" on a poke, "Wheee?!" when picked
  * up, "Oof!" on landing; grumpy lines instead when the host says it was asleep (cb(kind, { asleep })).
  *
@@ -39,6 +40,11 @@ const WOKEN_LINES = { // woken from the onsen nap (hosts that pass { asleep })
 }
 const INTERACT_EVERY_MS = 1500 // a flurry of clicks/drags gets one bubble, not a flicker
 const LATE = ["It's late, go to bed 🌙", 'Past midnight… bedtime? 🌙', 'Even capybaras sleep… 💤🌙']
+// December only (local date), mixed into HAPPY / SLEEPY. The Santa hat itself comes from the sheet.
+const SNOW_HAPPY = ['Let it snow! ❄️', 'POW! Snowball! ☃️', 'Done! Hot cocoa time? ☕❄️', 'Snowflake on my nose! ❄️']
+const SNOW_SLEEPY = ['ZZZ… ❄️', '*snow on my yuzu* zzz… ❄️', 'zzz… cozy snowfall… 🌨️']
+const NYE = ['Almost midnight! Party hat ready? 🎉', 'Last tasks of the year! 🥂', 'Countdown soon! SQUEAK! 🎆']
+const NEW_YEAR = ['Happy New Year! 🎉🦫', 'Happy New Year! More oranges this year 🍊', 'New year, same chill capy ✨']
 const TOOL_LINES = [
   [/^(web_|browser)/, ['sniff sniff 🔍', '*nose twitch* 🔍', 'Ooh, the internet!', 'Fetching! 🐾']],
   [/^(terminal|execute_code)$/, ['*tap tap*', 'clackety-clack ⌨️', 'beep boop…']],
@@ -61,9 +67,24 @@ const turnLine = (turns, hour) =>
   : turns === 1 && hour >= 6 && hour < 11 ? pick(COFFEE)
   : null
 
+// Date logic takes `now` (local time) so tests can pin it.
+const isDecember = now => now.getMonth() === 11
+const happyLines = (now = new Date()) => (isDecember(now) ? [...HAPPY, ...SNOW_HAPPY] : HAPPY)
+const sleepyLines = (now = new Date()) => (isDecember(now) ? [...SLEEPY, ...SNOW_SLEEPY] : SLEEPY)
+// Once-a-year lines: { key, line } unless `seen` (the last key shown, kept in storage) already matches.
+const seasonalLine = (now, seen) => {
+  const [y, m, d] = [now.getFullYear(), now.getMonth(), now.getDate()]
+  const due =
+    m === 11 && d === 31 && now.getHours() >= 18 ? { key: `nye-${y}`, lines: NYE }
+    : m === 0 && d === 1 ? { key: `newyear-${y}`, lines: NEW_YEAR }
+    : null
+  return due && due.key !== seen ? { key: due.key, line: pick(due.lines) } : null
+}
+
 // Named exports are for tests/plugin.test.mjs only; the host reads just the default export
 // (and refuses relative imports, so the helpers stay in this file).
-export { HAPPY, COFFEE, SNACKS, toolLines, dayKey, bumpTally, isMilestone, turnLine }
+export { HAPPY, SLEEPY, COFFEE, SNACKS, SNOW_HAPPY, SNOW_SLEEPY, NYE, NEW_YEAR }
+export { toolLines, dayKey, bumpTally, isMilestone, turnLine, happyLines, sleepyLines, seasonalLine }
 
 // Comic look for this plugin's bubble only. Colours are deliberately ink-on-paper
 // (a comic panel), not theme colours, so it reads the same in light and dark.
@@ -160,7 +181,7 @@ export default {
       cancelNap = ctx.setTimeout(() => {
         const snore = () => {
           moodAt = Date.now()
-          say(pick(SLEEPY), { id: 'sleep', ttlMs: 20000 })
+          say(pick(sleepyLines()), { id: 'sleep', ttlMs: 20000 })
         }
         snore()
         cancelSnore = ctx.setInterval(snore, SNORE_EVERY_MS)
@@ -183,12 +204,20 @@ export default {
       ctx.storage.set('tally', tally)
       const hour = now.getHours()
       const hourKey = `${tally.day}T${hour}`
-      let line = turnLine(tally.turns, hour)
+      // Precedence: snack milestone > New Year's Eve / New Year (once a year; a milestone turn defers
+      // it to the next turn) > morning coffee > late-night > HAPPY (+ snow in December).
+      let line = isMilestone(tally.turns) ? turnLine(tally.turns, hour) : null
+      const season = !line && seasonalLine(now, ctx.storage.get('seasonal', ''))
+      if (season) {
+        ctx.storage.set('seasonal', season.key)
+        line = season.line
+      }
+      line = line || turnLine(tally.turns, hour)
       if (!line && hour < 5 && lateHour !== hourKey) {
         lateHour = hourKey
         line = pick(LATE)
       }
-      mood(line || pick(HAPPY))
+      mood(line || pick(happyLines(now)))
     })
 
     // Named on tool.start already, so the remark lands while the tool is still running.
