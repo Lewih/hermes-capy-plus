@@ -14,7 +14,7 @@ globalThis.__capySdk = {
   PALETTE_AREA: 'palette',
   host: {
     request: async () => ({ enabled: true, slug: 'capy-plus' }),
-    state: { busy: { subscribe: () => () => undefined, get: () => true } },
+    state: { busy: null }, // a fresh fake atom per mount()
     notify() {}
   }
 }
@@ -22,8 +22,15 @@ const stubbed = source.replace(SDK_IMPORT, 'const { host, PALETTE_AREA } = globa
 const P = await import('data:text/javascript,' + encodeURIComponent(stubbed))
 
 // A registered plugin against a fake ctx. Timers are recorded with a due time on Date.now()'s clock,
-// not run: flush() runs the ones that are due, as the host would.
+// not run: flush() runs the ones that are due, as the host would. busy is a nanostores-like atom
+// (subscribe calls back at once), idle at mount.
 async function mount() {
+  const listeners = new Set()
+  const busy = { value: false, get: () => busy.value, set: v => listeners.forEach(fn => fn((busy.value = v))) }
+  busy.subscribe = fn => (listeners.add(fn), fn(busy.value), () => listeners.delete(fn))
+  globalThis.__capySdk.host.state.busy = busy
+  const palette = {}
+  let onInteract = () => undefined
   const handlers = {}
   const timers = []
   const said = []
@@ -31,7 +38,7 @@ async function mount() {
   const ctx = {
     storage: { get: (k, d) => (store.has(k) ? store.get(k) : d), set: (k, v) => store.set(k, v) },
     onDispose() {},
-    register() {},
+    register: c => void (palette[c.id] = c.data.run),
     onEvent: (type, fn) => void (handlers[type] = fn),
     setTimeout: (fn, ms) => {
       const t = { fn, due: Date.now() + ms, live: true }
@@ -39,13 +46,17 @@ async function mount() {
       return () => void (t.live = false)
     },
     setInterval: () => () => undefined,
-    pet: { say: (text, opts) => said.push({ text, ...opts }), clear() {}, visible: { get: () => true } }
+    pet: {
+      say: (text, opts) => said.push({ text, ...opts }), clear() {}, visible: { get: () => true },
+      onInteract: fn => void (onInteract = fn)
+    }
   }
   P.default.register(ctx)
   await new Promise(resolve => setImmediate(resolve)) // pet.info.meta → active
   const emit = (type, payload, extra = {}) => handlers[type]?.({ type, payload, ...extra })
   const flush = () => timers.filter(t => t.live && t.due <= Date.now()).forEach(t => ((t.live = false), t.fn()))
-  return { ctx, emit, flush, said, store, timers }
+  const interact = (kind, info = {}) => onInteract(kind, info)
+  return { ctx, emit, flush, said, store, timers, busy, palette, interact }
 }
 
 function withClock(start, fn) {
@@ -227,6 +238,38 @@ test('wiring: test-streak line beats the bath line on the same event; bath still
     pet.emit('tool.complete', failErr) // 3rd failed tool, test streak 3 (no cheer) → bath
     assert.ok(P.BATH.includes(pet.said.at(-1).text))
     assert.equal(pet.said.length, 3, 'one bubble per event')
+  }))
+
+test('wiring: petting the capybara mid-run (⌘K, a poke, a mid-turn message) never starts the snoring', () =>
+  withClock(1e12, async clock => {
+    const pet = await mount()
+    const snored = () => pet.said.some(s => s.id === 'sleep')
+    const later = () => ((clock.now += 10 * 60_000), pet.flush())
+    pet.busy.set(true)
+    pet.palette.pet()
+    later()
+    assert.ok(!snored(), '⌘K Pet the capybara mid-run')
+    pet.interact('poke')
+    later()
+    assert.ok(!snored(), 'poke mid-run')
+    pet.emit('message.complete', {})
+    later()
+    assert.ok(!snored(), 'message.complete mid-run')
+    pet.busy.set(false)
+    later()
+    assert.ok(snored(), 'naps once the turn is over')
+  }))
+
+test('wiring: a turn that ends without message.complete (interrupted) forgets its running calls', () =>
+  withClock(1e12, async clock => {
+    const pet = await mount()
+    pet.busy.set(true)
+    pet.emit('tool.start', { tool_id: 'cut', name: 'terminal', args: { command: 'make' } })
+    clock.now += 5_000
+    pet.busy.set(false) // stopped: no tool.complete, no message.complete
+    clock.now += P.LONG_RUN_MS
+    pet.flush()
+    assert.ok(!pet.said.some(s => P.LONG_RUN.includes(s.text)), 'no "Still going…" about a dead call')
   }))
 
 test('wiring: a tool remark on tool.start, then the 45 s throttle', () =>

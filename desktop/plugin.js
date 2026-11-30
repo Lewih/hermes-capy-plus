@@ -211,16 +211,14 @@ export default {
         cancelSnore = ctx.setInterval(snore, SNORE_EVERY_MS)
       }, NAP_AFTER_MS)
     }
-
-    // Any activity wakes the capybara and restarts the nap countdown. (On unload the host clears
-    // ctx timers and this plugin's pet lines itself.)
-    ctx.onDispose(host.state.busy.subscribe(busy => (busy ? stopNap() : armNap())))
+    const rearmNap = () => (host.state.busy.get() ? stopNap() : armNap()) // no nap countdown mid-run
 
     const callId = payload => payload?.tool_id || payload?.tool_call_id
     const forgetRun = id => {
       running.get(id)?.()
       running.delete(id)
     }
+    const forgetRuns = () => [...running.keys()].forEach(forgetRun)
     const watchLongRun = (id, name) => {
       if (!id || running.has(id) || LONG_RUN_SKIP.test(name || '')) return
       const check = delay =>
@@ -235,10 +233,18 @@ export default {
       check(LONG_RUN_MS)
     }
 
-    ctx.onEvent('message.complete', ({ replayed } = {}) => {
+    // A turn starting wakes the capybara; one ending restarts the nap countdown (the host sprite re-arms
+    // its own then) and forgets its calls, even with no message.complete (interrupted, errored).
+    // (On unload the host clears ctx timers and this plugin's pet lines itself.)
+    ctx.onDispose(host.state.busy.subscribe(busy => {
+      if (busy) return stopNap()
       armNap()
+      forgetRuns()
+    }))
+
+    ctx.onEvent('message.complete', ({ replayed } = {}) => {
       if (replayed) return
-      for (const id of [...running.keys()]) forgetRun(id) // the turn is over: no call of it is still running
+      forgetRuns() // the turn is over: no call of it is still running
       failStreak = 0
       const now = new Date()
       const tally = bumpTally(ctx.storage.get('tally', null), dayKey(now))
@@ -292,7 +298,7 @@ export default {
       ctx.pet.onInteract((kind, info) => {
         // Every touch (drop, throttled clicks too) wakes the sprite and re-arms ITS nap timer,
         // so re-arm ours first, or the snoring outlives the sleep and "ZZZ…" shows on an awake pet.
-        if (!host.state.busy.get()) armNap() // no nap countdown mid-run
+        rearmNap()
         const lines = (info?.asleep && WOKEN_LINES[kind]) || INTERACT_LINES[kind]
         const now = Date.now()
         if (!lines || now - interactAt < INTERACT_EVERY_MS) return
@@ -314,7 +320,7 @@ export default {
         label: 'Pet the capybara',
         keywords: ['capy', 'capybara', 'pet', 'scratch'],
         run: () => {
-          armNap()
+          rearmNap()
           if (active) mood(pick(PETTED))
           else host.notify({ kind: 'info', message: 'Capy Plus is not your active pet — run `hermes capy select`.' })
         }
