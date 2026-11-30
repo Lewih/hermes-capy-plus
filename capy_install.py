@@ -63,7 +63,11 @@ def season_for(day: date) -> str | None:
 
 def resolve(pref: str, today: date | None = None) -> str | None:
     """The season to wear for a preference: auto = by date, off = never, else that season."""
-    return pref if pref in SEASONS else None if pref == "off" else season_for(today or date.today())
+    if pref in SEASONS:
+        return pref
+    if pref == "off":
+        return None
+    return season_for(today or date.today())
 
 
 def sheet_for(season: str | None) -> str:
@@ -82,7 +86,9 @@ def apply_season(dest: Path, season: str | None) -> bool:
 
 def _same(src: Path, dst: Path) -> bool:
     if src.name != "pet.json":
-        return filecmp.cmp(src, dst, shallow=False)
+        # Runs on every Hermes start: equal (type, size, mtime) is enough, as copytree keeps mtimes;
+        # a differing stat still falls back to a byte compare.
+        return filecmp.cmp(src, dst, shallow=True)
     strip = lambda p: {k: v for k, v in json.loads(p.read_text()).items() if k != "spritesheetPath"}  # noqa: E731
     try:
         return strip(src) == strip(dst)  # the season owns spritesheetPath
