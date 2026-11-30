@@ -56,41 +56,41 @@ def _season(choice: str | None = None) -> str:
     return _season_line()
 
 
+def _install() -> str:
+    dest, changed, _ = capy_install.sync(force=True)
+    return f"{'installed' if changed else 'up to date'}: {dest}"
+
+
+def _say() -> str:
+    return f"🦫 {random.choice(LINES)}"
+
+
+# `hermes capy <name>` and `/capy <name>` (minus install): name -> (help, handler(choice)).
+COMMANDS = {
+    "select": ("Install (if needed) and make Capy Plus the active pet", lambda _: _select()),
+    "install": ("Reinstall the pet files", lambda _: _install()),
+    "status": ("Show install / active state", lambda _: _status()),
+    "say": ("Ask the capybara for wisdom", lambda _: _say()),
+    "season": ("Seasonal hat: auto (by date, default), off, or a fixed season", _season),
+}
+SLASH = [name for name in COMMANDS if name != "install"]
+
+
 def _cli(args) -> None:
     sub = getattr(args, "capy_command", None) or "status"
-    if sub == "select":
-        print(_select())
-    elif sub == "install":
-        dest, changed, _ = capy_install.sync(force=True)
-        print(f"{'installed' if changed else 'up to date'}: {dest}")
-    elif sub == "say":
-        print(f"🦫 {random.choice(LINES)}")
-    elif sub == "season":
-        print(_season(getattr(args, "choice", None)))
-    else:
-        print(_status())
+    print(COMMANDS[sub][1](getattr(args, "choice", None)))
 
 
 def _setup(parser) -> None:
     subs = parser.add_subparsers(dest="capy_command")
-    subs.add_parser("select", help="Install (if needed) and make Capy Plus the active pet")
-    subs.add_parser("install", help="Reinstall the pet files")
-    subs.add_parser("status", help="Show install / active state")
-    subs.add_parser("say", help="Ask the capybara for wisdom")
-    season = subs.add_parser("season", help="Seasonal hat: auto (by date, default), off, or a fixed season")
-    season.add_argument("choice", nargs="?", choices=capy_install.CHOICES, help="omit to show the current look")
+    parsers = {name: subs.add_parser(name, help=help_) for name, (help_, _) in COMMANDS.items()}
+    parsers["season"].add_argument("choice", nargs="?", choices=capy_install.CHOICES, help="omit to show the current look")
     parser.set_defaults(func=_cli)
 
 
 def _slash(raw: str) -> str:
-    arg = (raw or "").strip()
-    if arg.split()[:1] == ["season"]:
-        return _season((arg.split()[1:] or [None])[0])
-    if arg == "select":
-        return _select()
-    if arg == "status":
-        return _status()
-    return f"🦫 {random.choice(LINES)}"
+    name, *rest = (raw or "").split() or ["say"]
+    return COMMANDS[name if name in SLASH else "say"][1]((rest or [None])[0])
 
 
 def register(ctx) -> None:
@@ -101,4 +101,4 @@ def register(ctx) -> None:
     except Exception as exc:  # never break Hermes over a mascot
         logger.warning("capy-plus: could not install pet: %s", exc)
     ctx.register_cli_command(name="capy", help="Capy Plus pet", setup_fn=_setup, handler_fn=_cli)
-    ctx.register_command("capy", handler=_slash, description="Capy Plus: /capy [select|status|season [auto|off|winter|halloween|summer]]")
+    ctx.register_command("capy", handler=_slash, description=f"Capy Plus: /capy [{'|'.join(SLASH)} [{'|'.join(capy_install.CHOICES)}]]")
