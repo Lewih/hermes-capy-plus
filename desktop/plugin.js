@@ -61,6 +61,10 @@ const turnLine = (turns, hour) =>
   : turns === 1 && hour >= 6 && hour < 11 ? pick(COFFEE)
   : null
 
+// Named exports are for tests/plugin.test.mjs only; the host reads just the default export
+// (and refuses relative imports, so the helpers stay in this file).
+export { HAPPY, COFFEE, SNACKS, toolLines, dayKey, bumpTally, isMilestone, turnLine }
+
 // Comic look for this plugin's bubble only. Colours are deliberately ink-on-paper
 // (a comic panel), not theme colours, so it reads the same in light and dark.
 const B = `[data-slot="pet-plugin-bubble"][data-pet-plugin="${ID}"]`
