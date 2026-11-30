@@ -1168,7 +1168,8 @@ def held():
 
 
 def falling():
-    """Released mid-air: limbs spread, wide eyes, speed lines rushing up, the hat lifting and wobbling (loop)."""
+    """Released mid-air: arms flung up, wide eyes, speed lines rushing up, the hat lifting and wobbling (loop).
+    The legs stay the source's own feet (as when held): drawn legs gave the pet a second pair."""
     frames = []
     for i in range(6):
         t = i / 6
@@ -1177,8 +1178,6 @@ def falling():
         def limbs(p, wob=wob):
             for side, (sxp, syp) in ((-1, (46, 116)), (1, (146, 116))):  # arms up and out
                 limb(p, (sxp, syp), (96 + side * 80, 80 - 6 * side * wob), 24, 13)
-            for side in (-1, 1):  # legs kicked out
-                limb(p, (96 + side * 46, 182), (96 + side * 78, 198 + 5 * side * wob))
 
         def face(p):
             for x in (56, 138):  # paws are up in the air now: fur over the ones on the box
