@@ -71,14 +71,18 @@ const coffeeLine = (turns, hour) => (turns === 1 && hour >= 6 && hour < 11 ? pic
 
 const canRemark = (now, toolAt, moodAt) => now - toolAt >= TOOL_EVERY_MS && now - moodAt >= MOOD_QUIET_MS
 const isTestCommand = cmd => typeof cmd === 'string' && TEST_CMD.test(cmd) && !NOT_TEST_CMD.test(cmd)
-// tool.complete carries a top-level `error` only on some hosts; the gateway's own verdict rides in
-// `result` (terminal: { output, exit_code, error }).
+// Exit 1 from these means "no match" / "differs" / "false", not a broken command.
+const QUIET_EXIT_1 = /^\s*(?:\S*\/)?(grep|egrep|fgrep|rg|ag|diff|cmp|test|\[)(\s|$)/
+const lastCommand = cmd => String(cmd ?? '').split(/\|\||&&|[|;]/).pop()
+// The gateway's tool.complete has no top-level `error`: its verdict rides in `result`, judged by
+// its top-level shape only, as the host's own failure check does (terminal: { output, exit_code, error }).
 const toolFailed = payload => {
-  const r = payload?.result
   if (payload?.error || payload?.is_error === true) return true
-  if (!r || typeof r !== 'object') return false
+  const r = payload?.result
+  if (!r || typeof r !== 'object' || r.guardrail_refusal === true) return false
+  if (typeof r.exit_code === 'number' && r.exit_code !== 0)
+    return !(r.exit_code === 1 && QUIET_EXIT_1.test(lastCommand(payload.args?.command)))
   return (typeof r.error === 'string' && r.error.trim() !== '') || r.success === false
-    || (typeof r.exit_code === 'number' && r.exit_code !== 0)
 }
 // 'fail' | 'pass' for a finished foreground terminal test run, else null (not a test: leaves the streak alone).
 const testOutcome = payload => {
@@ -105,7 +109,7 @@ const seasonalLine = (now, seen) => {
 // Named exports are for tests/plugin.test.mjs only; the host reads just the default export
 // (and refuses relative imports, so the helpers stay in this file).
 export { HAPPY, SAD, SLEEPY, BATH, COFFEE, SNACKS, SNOW_HAPPY, SNOW_SLEEPY, NYE, NEW_YEAR, LONG_RUN, TEST_STREAK }
-export { LONG_RUN_MS, LONG_RUN_RETRY_MS, canRemark, isTestCommand, testOutcome, testStreakLine }
+export { LONG_RUN_MS, LONG_RUN_RETRY_MS, canRemark, isTestCommand, testOutcome, testStreakLine, toolFailed }
 export { toolLines, dayKey, bumpTally, milestoneLine, coffeeLine, happyLines, sleepyLines, seasonalLine }
 
 // Comic look for this plugin's bubble only. Colours are deliberately ink-on-paper
@@ -200,16 +204,21 @@ export default {
       ctx.pet.clear('sleep')
     }
 
+    const snore = () => {
+      moodAt = Date.now()
+      say(pick(sleepyLines()), { id: 'sleep', ttlMs: 20000 })
+    }
+    const startSnoring = () => {
+      cancelSnore()
+      snore()
+      cancelSnore = ctx.setInterval(snore, SNORE_EVERY_MS)
+    }
+    // Newer hosts expose the sprite's own nap, so ZZZ starts and stops with it, even when the sprite
+    // wakes without a touch we hear. Older hosts: our own countdown, re-armed on every touch.
+    const hostSleep = ctx.pet.asleep
     const armNap = () => {
       stopNap()
-      cancelNap = ctx.setTimeout(() => {
-        const snore = () => {
-          moodAt = Date.now()
-          say(pick(sleepyLines()), { id: 'sleep', ttlMs: 20000 })
-        }
-        snore()
-        cancelSnore = ctx.setInterval(snore, SNORE_EVERY_MS)
-      }, NAP_AFTER_MS)
+      if (!hostSleep) cancelNap = ctx.setTimeout(startSnoring, NAP_AFTER_MS)
     }
     const rearmNap = () => (host.state.busy.get() ? stopNap() : armNap()) // no nap countdown mid-run
 
@@ -241,6 +250,7 @@ export default {
       armNap()
       forgetRuns()
     }))
+    if (hostSleep) ctx.onDispose(hostSleep.subscribe(asleep => (asleep ? startSnoring() : stopNap())))
 
     ctx.onEvent('message.complete', ({ replayed } = {}) => {
       if (replayed) return
@@ -279,13 +289,10 @@ export default {
       if (replayed) return
       forgetRun(callId(payload))
       // Test streak: only terminal test runs count; a passing one resets it, other tools leave it alone.
-      // It also sees exit-code failures that carry no top-level `error` (which stay bubble-less otherwise).
       const outcome = testOutcome(payload)
       if (outcome) testStreak = outcome === 'fail' ? testStreak + 1 : 0
       const cheer = outcome === 'fail' && testStreakLine(testStreak)
-      // WHY: SAD/bath read only the top-level `error` (what the host itself flags), so a grep exiting 1
-      // stays quiet; the test streak reads result.exit_code, as a red test run is a real failure.
-      failStreak = payload?.error ? failStreak + 1 : 0
+      failStreak = toolFailed(payload) ? failStreak + 1 : 0
       // One bubble per event. Precedence: test-streak cheer > bath (3rd failed tool in a row) > SAD.
       if (cheer) mood(cheer, { ttlMs: 6000 })
       else if (failStreak === 3) mood(pick(BATH), { tone: 'error', ttlMs: 6000 })

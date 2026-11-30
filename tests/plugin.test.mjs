@@ -23,17 +23,25 @@ const P = await import('data:text/javascript,' + encodeURIComponent(stubbed))
 
 // A registered plugin against a fake ctx. Timers are recorded with a due time on Date.now()'s clock,
 // not run: flush() runs the ones that are due, as the host would. busy is a nanostores-like atom
-// (subscribe calls back at once), idle at mount.
-async function mount() {
+// (subscribe calls back at once), idle at mount. `asleep` gives ctx.pet.asleep (newer hosts) that start value.
+function fakeAtom(value) {
   const listeners = new Set()
-  const busy = { value: false, get: () => busy.value, set: v => listeners.forEach(fn => fn((busy.value = v))) }
-  busy.subscribe = fn => (listeners.add(fn), fn(busy.value), () => listeners.delete(fn))
+  const a = { value, get: () => a.value, set: v => listeners.forEach(fn => fn((a.value = v))) }
+  a.subscribe = fn => (listeners.add(fn), fn(a.value), () => listeners.delete(fn))
+  return a
+}
+
+async function mount({ asleep } = {}) {
+  const busy = fakeAtom(false)
+  const sleeping = asleep === undefined ? undefined : fakeAtom(asleep)
   globalThis.__capySdk.host.state.busy = busy
   const palette = {}
   let onInteract = () => undefined
   const handlers = {}
   const timers = []
+  const intervals = []
   const said = []
+  const cleared = []
   const store = new Map()
   const ctx = {
     storage: { get: (k, d) => (store.has(k) ? store.get(k) : d), set: (k, v) => store.set(k, v) },
@@ -45,10 +53,15 @@ async function mount() {
       timers.push(t)
       return () => void (t.live = false)
     },
-    setInterval: () => () => undefined,
+    setInterval: () => {
+      const t = { live: true }
+      intervals.push(t)
+      return () => void (t.live = false)
+    },
     pet: {
-      say: (text, opts) => said.push({ text, ...opts }), clear() {}, visible: { get: () => true },
-      onInteract: fn => void (onInteract = fn)
+      say: (text, opts) => said.push({ text, ...opts }), clear: id => cleared.push(id), visible: { get: () => true },
+      onInteract: fn => void (onInteract = fn),
+      ...(sleeping && { asleep: sleeping })
     }
   }
   P.default.register(ctx)
@@ -56,7 +69,7 @@ async function mount() {
   const emit = (type, payload, extra = {}) => handlers[type]?.({ type, payload, ...extra })
   const flush = () => timers.filter(t => t.live && t.due <= Date.now()).forEach(t => ((t.live = false), t.fn()))
   const interact = (kind, info = {}) => onInteract(kind, info)
-  return { ctx, emit, flush, said, store, timers, busy, palette, interact }
+  return { ctx, emit, flush, said, cleared, store, timers, intervals, busy, asleep: sleeping, palette, interact }
 }
 
 function withClock(start, fn) {
@@ -217,15 +230,16 @@ test('wiring: two failed test runs in a row get a cheer; a passing run resets th
     const fail = run('pytest -q', { output: '1 failed', exit_code: 1, error: null })
     const pass = run('pytest -q', { output: '9 passed', exit_code: 0, error: null })
     pet.emit('tool.complete', fail)
-    assert.equal(pet.said.length, 0) // no top-level error flag: the host shows nothing either
-    pet.emit('tool.complete', run('cat x', { exit_code: 0 })) // other tools neither count nor reset
+    assert.ok(P.SAD.includes(pet.said.at(-1).text)) // the first red run is just a sad one
+    pet.emit('tool.complete', run('cat x', { exit_code: 0 })) // other tools don't touch the test streak
     pet.emit('tool.complete', fail)
     assert.ok(P.TEST_STREAK.includes(pet.said.at(-1).text))
     pet.emit('tool.complete', pass)
     pet.emit('tool.complete', fail)
-    assert.equal(pet.said.length, 1)
+    assert.ok(P.SAD.includes(pet.said.at(-1).text))
     pet.emit('tool.complete', fail)
-    assert.equal(pet.said.length, 2)
+    assert.ok(P.TEST_STREAK.includes(pet.said.at(-1).text))
+    assert.equal(pet.said.length, 4)
   }))
 
 test('wiring: test-streak line beats the bath line on the same event; bath still fires otherwise', () =>
@@ -239,6 +253,66 @@ test('wiring: test-streak line beats the bath line on the same event; bath still
     pet.emit('tool.complete', failErr) // 3rd failed tool, test streak 3 (no cheer) → bath
     assert.ok(P.BATH.includes(pet.said.at(-1).text))
     assert.equal(pet.said.length, 3, 'one bubble per event')
+  }))
+
+test('toolFailed reads the result like the host does; "no match" exits are not failures', () => {
+  const failed = [
+    run('make build', { output: 'Error 2', exit_code: 2, error: null }),
+    run('grep -r foo missing/', { exit_code: 2, error: 'No such file or directory' }), // grep's real error
+    run('ls missing', { exit_code: 1 }),
+    run('grep -q x a && false', { exit_code: 1 }), // the last command decides
+    { name: 'read_file', result: { error: 'File not found' } },
+    { name: 'patch', result: { success: false, error: 'old_string not found' } },
+    { name: 'web_extract', error: 'timeout' } // hosts that flag it themselves
+  ]
+  const fine = [
+    run('grep -q TODO src/a.py', { exit_code: 1, error: null }),
+    run('cat log | rg panic', { exit_code: 1 }),
+    run('diff -u a b', { exit_code: 1 }),
+    run('test -f x', { exit_code: 1 }),
+    run('/usr/bin/cmp a b', { exit_code: 1 }),
+    run('make', { exit_code: 0, error: null }),
+    { name: 'web_extract', result: { results: [{ error: null }] } }, // a per-item error is data
+    { name: 'read_file', result: { guardrail_refusal: true, error: 'already read' } }, // a harness refusal
+    { name: 'terminal', result: 'plain text' },
+    { name: 'terminal' },
+    undefined
+  ]
+  for (const p of failed) assert.equal(P.toolFailed(p), true, JSON.stringify(p))
+  for (const p of fine) assert.equal(P.toolFailed(p), false, JSON.stringify(p))
+})
+
+test('wiring: the bath line fires on 3 real failures in a row (exit codes, no top-level flag needed)', () =>
+  withClock(1e12, async () => {
+    const pet = await mount()
+    const broke = run('make build', { output: 'Error 2', exit_code: 2, error: null })
+    pet.emit('tool.complete', broke)
+    pet.emit('tool.complete', run('grep -q TODO src', { exit_code: 1, error: null })) // no match: resets, quiet
+    pet.emit('tool.complete', broke)
+    pet.emit('tool.complete', broke)
+    assert.equal(pet.said.length, 3)
+    assert.ok(pet.said.every(s => P.SAD.includes(s.text)))
+    pet.emit('tool.complete', broke)
+    assert.ok(P.BATH.includes(pet.said.at(-1).text))
+  }))
+
+test('wiring: with ctx.pet.asleep the snoring follows the sprite, never a timer of its own', () =>
+  withClock(1e12, async clock => {
+    const pet = await mount({ asleep: false })
+    const snores = () => pet.said.filter(s => s.id === 'sleep').length
+    clock.now += 10 * 60_000
+    pet.flush()
+    assert.equal(snores(), 0, 'an awake sprite never snores, however long it idles')
+    pet.asleep.set(true)
+    assert.equal(snores(), 1, 'snores as soon as it dozes off')
+    assert.ok(pet.intervals.at(-1).live)
+    pet.asleep.set(false) // woken by anything, heard or not
+    assert.ok(!pet.intervals.at(-1).live)
+    assert.equal(pet.cleared.at(-1), 'sleep')
+    pet.interact('poke', { asleep: false })
+    clock.now += 10 * 60_000
+    pet.flush()
+    assert.equal(snores(), 1, 'a touch does not start a countdown either')
   }))
 
 test('wiring: petting the capybara mid-run (⌘K, a poke, a mid-turn message) never starts the snoring', () =>
