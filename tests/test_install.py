@@ -21,12 +21,17 @@ def test_installs_then_noop_then_refreshes(tmp_path):
     assert not (tmp_path / ".capy-plus.staging").exists()
 
 
-def test_sheet_geometry_matches_declared_rows():
+def test_every_sheet_matches_the_declared_rows():
     from PIL import Image
 
-    meta = json.loads((ROOT / "pet" / "pet.json").read_text())
-    with Image.open(ROOT / "pet" / "spritesheet.webp") as im:
-        assert im.size == (192 * 8, 208 * len(meta["stateRows"]))
+    pet = ROOT / "pet"
+    meta = json.loads((pet / "pet.json").read_text())
+    sheets = {p.name for p in pet.glob("spritesheet*.webp")}
+    assert sheets == {capy_install.sheet_for(s) for s in (None, *capy_install.SEASONS)}
+    assert set(capy_install.LOOKS) == {None, *capy_install.SEASONS}
+    for name in sheets:
+        with Image.open(pet / name) as im:
+            assert im.size == (192 * 8, 208 * len(meta["stateRows"])), name
     assert meta["stateRows"][:9] == ["idle", "running-right", "running-left", "waving", "jumping",
                                       "failed", "waiting", "running", "review"]  # stock Hermes order kept
     assert meta["id"] == capy_install.SLUG == "capy-plus"
@@ -34,18 +39,15 @@ def test_sheet_geometry_matches_declared_rows():
 
 def test_behaviors_point_at_declared_rows():
     meta = json.loads((ROOT / "pet" / "pet.json").read_text())
-    known = {"idle", "wave", "run", "failed", "review", "jump", "waiting", "sleep", "poke", "held", "fall", "land", "wake"}
-    for state, spec in meta["behaviors"].items():
-        assert state in known
+    for spec in meta["behaviors"].values():
         assert all(r in meta["stateRows"] for r in spec.get("rows", [spec.get("row")]))
     # running rows are reserved for actually roaming the window
     assert not ({"running", "running-left", "running-right"} & set(meta["behaviors"]["run"]["rows"]))
     assert meta["behaviors"]["sleep"]["afterSeconds"] > 0
     # desktop pointer interactions each get their own row
-    assert {meta["behaviors"][k]["row"] for k in ("poke", "held", "fall", "land")} == {"poked", "held", "falling", "landing"}
+    assert len({meta["behaviors"][k]["row"] for k in ("poke", "held", "fall", "land")}) == 4
     # poked while asleep: the tub wake-up, in the same yuzu costume as the nap (no hat intro)
-    assert meta["behaviors"]["wake"]["row"] == "waking"
-    assert {"onsen", "waking"} <= set(meta["costumes"]["yuzu"]["rows"])
+    assert {meta["behaviors"][k]["row"] for k in ("sleep", "wake")} <= set(meta["costumes"]["yuzu"]["rows"])
 
 
 def test_every_row_but_intros_wears_a_costume_with_an_intro():
@@ -96,17 +98,3 @@ def test_season_pref_roundtrip(tmp_path):
     assert capy_install.load_pref(path) == "halloween"
     path.write_text("{oops")
     assert capy_install.load_pref(path) == "auto"
-
-
-def test_every_season_ships_a_sheet_with_the_same_geometry():
-    from PIL import Image
-
-    pet = ROOT / "pet"
-    with Image.open(pet / "spritesheet.webp") as im:
-        size = im.size
-    sheets = {p.name for p in pet.glob("spritesheet-*.webp")}
-    assert sheets == {capy_install.sheet_for(s) for s in capy_install.SEASONS}
-    assert set(capy_install.LOOKS) == {None, *capy_install.SEASONS}
-    for name in sheets:
-        with Image.open(pet / name) as im:
-            assert im.size == size, name

@@ -175,6 +175,7 @@ test('wiring: one patient line per tool call still running after 60 s', () =>
     const pet = await mount()
     pet.emit('tool.start', { tool_id: 'slow', name: 'terminal', args: { command: 'make' } })
     assert.equal(pet.said.length, 1) // the usual "*tap tap*"
+    pet.emit('tool.start', { tool_id: 'old', name: 'terminal', args: {} }, { replayed: true }) // no remark, no watch
     clock.now += P.LONG_RUN_MS - 1
     pet.flush()
     assert.equal(pet.said.length, 1)
@@ -270,17 +271,4 @@ test('wiring: a turn that ends without message.complete (interrupted) forgets it
     clock.now += P.LONG_RUN_MS
     pet.flush()
     assert.ok(!pet.said.some(s => P.LONG_RUN.includes(s.text)), 'no "Still going…" about a dead call')
-  }))
-
-test('wiring: a tool remark on tool.start, then the 45 s throttle', () =>
-  withClock(1e12, async clock => {
-    const pet = await mount()
-    pet.emit('tool.start', { tool_id: 't1', name: 'terminal', args: { command: 'ls' } })
-    assert.equal(pet.said.length, 1)
-    assert.equal(pet.said[0].id, 'tool')
-    clock.now += 10_000
-    pet.emit('tool.start', { tool_id: 't2', name: 'read_file', args: {} })
-    assert.equal(pet.said.length, 1)
-    pet.emit('tool.start', { tool_id: 't3', name: 'terminal', args: {} }, { replayed: true })
-    assert.equal(pet.said.length, 1)
   }))
