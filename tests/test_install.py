@@ -91,6 +91,28 @@ def test_apply_season_rewrites_only_the_sheet_path_and_is_idempotent(tmp_path):
     assert json.loads((dest / "pet.json").read_text())["spritesheetPath"] == "spritesheet.webp"
 
 
+def test_start_up_repairs_an_installed_pet_json_that_is_not_an_object(tmp_path):
+    dest, _ = capy_install.ensure_pet(tmp_path)
+    (dest / "pet.json").write_text("[]")
+    assert capy_install.ensure_pet(tmp_path) == (dest, True)
+    assert json.loads((dest / "pet.json").read_text())["id"] == "capy-plus"
+
+
+def test_writes_never_follow_a_planted_symlink(tmp_path):
+    victim = tmp_path / "victim.txt"
+    victim.write_text("keep")
+    dest, _ = capy_install.ensure_pet(tmp_path / "pets")
+    (dest / ".pet.json.tmp").symlink_to(victim)
+    assert capy_install.apply_season(dest, "winter") is True
+    assert victim.read_text() == "keep"
+    # a symlinked install dir is replaced by a real copy, its target untouched
+    elsewhere = tmp_path / "elsewhere"
+    dest.rename(elsewhere)
+    dest.symlink_to(elsewhere, target_is_directory=True)
+    assert capy_install.ensure_pet(tmp_path / "pets") == (dest, True)
+    assert dest.is_dir() and not dest.is_symlink() and (elsewhere / "pet.json").is_file()
+
+
 def test_season_pref_roundtrip(tmp_path):
     path = tmp_path / "settings.json"
     assert capy_install.load_pref(path) == "auto"

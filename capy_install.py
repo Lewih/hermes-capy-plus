@@ -7,6 +7,7 @@ import filecmp
 import json
 import os
 import shutil
+import tempfile
 from datetime import date
 from pathlib import Path
 
@@ -37,9 +38,16 @@ def settings_path() -> Path:
 
 
 def _write_json(path: Path, data: dict) -> None:
-    tmp = path.with_name(f".{path.name}.tmp")
-    tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n")
-    os.replace(tmp, path)  # atomic: readers see the old or the new file, never half of one
+    # A fresh O_EXCL temp name never follows a planted symlink, and two processes never share it.
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w") as f:
+            f.write(json.dumps(data, indent=2, ensure_ascii=False) + "\n")
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, path)  # atomic: readers see the old or the new file, never half of one
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
 
 
 def load_pref(path: Path | None = None) -> str:
@@ -92,12 +100,12 @@ def _same(src: Path, dst: Path) -> bool:
     strip = lambda p: {k: v for k, v in json.loads(p.read_text()).items() if k != "spritesheetPath"}  # noqa: E731
     try:
         return strip(src) == strip(dst)  # the season owns spritesheetPath
-    except ValueError:
+    except (ValueError, AttributeError):  # AttributeError: valid JSON that is not an object
         return False
 
 
 def is_current(dest: Path) -> bool:
-    return dest.is_dir() and all((dest / f.name).is_file() and _same(f, dest / f.name) for f in PET_SRC.iterdir() if f.is_file())
+    return dest.is_dir() and not dest.is_symlink() and all((dest / f.name).is_file() and _same(f, dest / f.name) for f in PET_SRC.iterdir() if f.is_file())
 
 
 def ensure_pet(pets_dir: Path | None = None, *, force: bool = False) -> tuple[Path, bool]:
@@ -110,6 +118,8 @@ def ensure_pet(pets_dir: Path | None = None, *, force: bool = False) -> tuple[Pa
     stage = root / f".{SLUG}.staging"
     shutil.rmtree(stage, ignore_errors=True)
     shutil.copytree(PET_SRC, stage)
+    if dest.is_symlink():
+        dest.unlink()  # replace the link itself, never write through it
     shutil.rmtree(dest, ignore_errors=True)
     stage.rename(dest)
     return dest, True
