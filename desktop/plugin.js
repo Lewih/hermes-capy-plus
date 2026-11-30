@@ -1,20 +1,9 @@
 /**
- * Capy Plus — desktop half. Comic-book speech bubbles over the core pet while
- * Capy Plus is the active pet: a "POW!" when a turn finishes, "WAAAH!" when a
- * tool fails, "ZZZ…" after a quiet stretch, plus a ⌘K "Pet the capybara".
- * Also: throttled remarks on the tool being run ("sniff sniff 🔍"), a daily
- * turn tally with snack milestones, a bath after 3 failed tools in a row, a
- * morning coffee joke and a late-night "go to bed"; snowy lines in December, a New
- * Year's Eve line (31 Dec from 18:00) and "Happy New Year!" (1 Jan); a patient onsen line
- * when one tool call runs past 60 s, and a cheer after 2 failed test runs in a row. On hosts with pointer
- * interactions (ctx.pet.onInteract): "SQUEAK!" on a poke, "Wheee?!" when picked
- * up, "Oof!" on landing; grumpy lines instead when the host says it was asleep (cb(kind, { asleep })).
- *
- * The bubble is the host's own (ctx.pet.say); this plugin only restyles ITS
- * bubble (scoped to data-pet-plugin="capy-plus") with an injected <style>
- * that is removed on dispose. ⌘K → "Capy Plus: toggle comic bubbles" turns it off.
- *
- * Plain ESM, loaded uncompiled. Only @hermes/plugin-sdk / react resolve.
+ * Capy Plus — desktop half: comic-book speech bubbles over the core pet while Capy Plus is the
+ * active pet (turn, tool, nap, seasonal and pointer lines; the README lists them all).
+ * The bubble is the host's own (ctx.pet.say); this plugin only restyles ITS bubble (scoped to
+ * data-pet-plugin="capy-plus") with an injected <style> removed on dispose (⌘K toggles it).
+ * Plain ESM, loaded uncompiled: only @hermes/plugin-sdk / react resolve, no relative imports.
  */
 
 import { host, PALETTE_AREA } from '@hermes/plugin-sdk'
@@ -76,7 +65,7 @@ const pick = list => list[Math.floor(Math.random() * list.length)]
 const toolLines = name => (TOOL_LINES.find(([re]) => re.test(name || '')) || [])[1]
 const pad = n => String(n).padStart(2, '0')
 const dayKey = (d = new Date()) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
-const bumpTally = (tally, day) => ({ day, turns: tally && tally.day === day ? tally.turns + 1 : 1 })
+const bumpTally = (tally, day) => ({ day, turns: tally?.day === day ? tally.turns + 1 : 1 })
 const isMilestone = n => MILESTONES.includes(n)
 const turnLine = (turns, hour) =>
   isMilestone(turns) ? `That's ${turns} tasks today, ${pick(SNACKS)}`
@@ -88,15 +77,15 @@ const isTestCommand = cmd => typeof cmd === 'string' && TEST_CMD.test(cmd) && !N
 // tool.complete carries a top-level `error` only on some hosts; the gateway's own verdict rides in
 // `result` (terminal: { output, exit_code, error }).
 const toolFailed = payload => {
-  const r = payload && payload.result
-  if (payload && (payload.error || payload.is_error === true)) return true
+  const r = payload?.result
+  if (payload?.error || payload?.is_error === true) return true
   if (!r || typeof r !== 'object') return false
   return (typeof r.error === 'string' && r.error.trim() !== '') || r.success === false
     || (typeof r.exit_code === 'number' && r.exit_code !== 0)
 }
 // 'fail' | 'pass' for a finished foreground terminal test run, else null (not a test: leaves the streak alone).
 const testOutcome = payload => {
-  const args = payload && payload.args
+  const args = payload?.args
   if (!args || payload.name !== 'terminal' || args.background || !isTestCommand(args.command)) return null
   return toolFailed(payload) ? 'fail' : 'pass'
 }
@@ -191,7 +180,7 @@ export default {
       host
         .request('pet.info.meta', {})
         .then(meta => {
-          active = Boolean(meta && meta.enabled && meta.slug === SLUG)
+          active = Boolean(meta?.enabled && meta.slug === SLUG)
           if (!active) ctx.pet.clear()
         })
         .catch(() => {
@@ -226,14 +215,11 @@ export default {
       }, NAP_AFTER_MS)
     }
 
-    // Any activity wakes the capybara and restarts the nap countdown.
-    const unsubBusy = host.state.busy.subscribe(busy => (busy ? stopNap() : armNap()))
-    ctx.onDispose(() => {
-      stopNap()
-      if (typeof unsubBusy === 'function') unsubBusy()
-    })
+    // Any activity wakes the capybara and restarts the nap countdown. (On unload the host clears
+    // ctx timers and this plugin's pet lines itself.)
+    ctx.onDispose(host.state.busy.subscribe(busy => (busy ? stopNap() : armNap())))
 
-    const callId = payload => payload && (payload.tool_id || payload.tool_call_id)
+    const callId = payload => payload?.tool_id || payload?.tool_call_id
     const forgetRun = id => {
       running.get(id)?.()
       running.delete(id)
@@ -241,8 +227,8 @@ export default {
     const watchLongRun = (id, name) => {
       if (!id || running.has(id) || LONG_RUN_SKIP.test(name || '')) return
       const check = delay =>
+        // Every path that drops `id` from `running` cancels this timer first (forgetRun).
         running.set(id, ctx.setTimeout(() => {
-          if (!running.has(id)) return
           const now = Date.now()
           if (!canRemark(now, toolAt, moodAt)) return void check(LONG_RUN_RETRY_MS)
           running.delete(id) // once per call
@@ -255,8 +241,7 @@ export default {
     ctx.onEvent('message.complete', ({ replayed } = {}) => {
       armNap()
       if (replayed) return
-      running.forEach(cancel => cancel()) // the turn is over: no call of it is still running
-      running.clear()
+      for (const id of [...running.keys()]) forgetRun(id) // the turn is over: no call of it is still running
       failStreak = 0
       const now = new Date()
       const tally = bumpTally(ctx.storage.get('tally', null), dayKey(now))
@@ -282,8 +267,8 @@ export default {
     // Named on tool.start already, so the remark lands while the tool is still running.
     ctx.onEvent('tool.start', ({ payload, replayed } = {}) => {
       if (replayed) return
-      watchLongRun(callId(payload), payload && payload.name)
-      const lines = toolLines(payload && payload.name)
+      watchLongRun(callId(payload), payload?.name)
+      const lines = toolLines(payload?.name)
       const now = Date.now()
       if (!lines || !canRemark(now, toolAt, moodAt)) return
       toolAt = now
@@ -300,7 +285,7 @@ export default {
       const cheer = outcome === 'fail' && testStreakLine(testStreak)
       // One bubble per event. Precedence: test-streak cheer > bath (3rd failed tool in a row) > SAD.
       // The cheer is the more specific read; the bath still fires on any 3rd failure without a cheer.
-      if (!(payload && payload.error)) {
+      if (!payload?.error) {
         failStreak = 0
         if (cheer) mood(cheer, { ttlMs: 6000 })
         return
@@ -313,18 +298,17 @@ export default {
 
     // Pointer interactions (newer hosts only; 'drop' stays quiet, 'land' follows it).
     let interactAt = 0
-    if (typeof ctx.pet.onInteract === 'function') {
-      const unsubInteract = ctx.pet.onInteract((kind, info) => {
+    if (typeof ctx.pet.onInteract === 'function') { // the host drops the listener on unload
+      ctx.pet.onInteract((kind, info) => {
         // Every touch (drop, throttled clicks too) wakes the sprite and re-arms ITS nap timer,
         // so re-arm ours first, or the snoring outlives the sleep and "ZZZ…" shows on an awake pet.
-        if (!host.state.busy.get?.()) armNap() // no nap countdown mid-run
+        if (!host.state.busy.get()) armNap() // no nap countdown mid-run
         const lines = (info?.asleep && WOKEN_LINES[kind]) || INTERACT_LINES[kind]
         const now = Date.now()
         if (!lines || now - interactAt < INTERACT_EVERY_MS) return
         interactAt = now
         mood(pick(lines), { ttlMs: 3000 })
       })
-      if (typeof unsubInteract === 'function') ctx.onDispose(unsubInteract)
     }
 
     ctx.onEvent('pet.changed', refreshActive)
