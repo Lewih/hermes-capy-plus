@@ -102,6 +102,7 @@ The new rows are composited onto the original frames by a script, so you can twe
 uv run --with pillow python tools/make_capy_plus.py tools/source/cache-capy.webp pet   # add --no-hat for a bare capy
 for s in winter halloween summer; do uv run --with pillow python tools/make_capy_plus.py tools/source/cache-capy.webp pet --season $s; done
 uv run --with pillow python tools/make_preview.py      # refresh assets/preview.gif
+uv run --with pillow python tools/make_demo_gif.py     # refresh docs/capy-plus.gif
 hermes capy install                                     # copy to your pets dir
 tests/run.sh                                            # offline tests (~1 s)
 ```
