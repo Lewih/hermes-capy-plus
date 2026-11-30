@@ -32,7 +32,7 @@ Features fall in three groups:
 |---|---|---|---|
 | Run animations with dust + speed streaks | ✅ | ✅ | ✅ |
 | A hat on every frame (top hat by default) | ✅ | ✅ | ✅ |
-| Comic speech bubbles: "POW!" on finish, "WAAAH!" on tool errors, "ZZZ…" after 5 min idle, a remark on the tool at work ("sniff sniff 🔍", "*tap tap*", at most one per 45 s), snack breaks at 10/25/50/100 turns a day, a bath after 3 failed tools in a row, coffee in the morning and "go to bed 🌙" after midnight (⌘K → *Capy Plus: toggle comic bubbles* switches to the plain style) | ✅ desktop | ✅ desktop | ✅ desktop |
+| Comic speech bubbles: "POW!" on finish, "WAAAH!" on tool errors, "ZZZ…" after 5 min idle, a remark on the tool at work ("sniff sniff 🔍", "*tap tap*", at most one per 45 s), snack breaks at 10/25/50/100 turns a day, a bath after 3 failed tools in a row, coffee in the morning and "go to bed 🌙" after midnight, a patient "I'm soaking 🛁" when one tool call runs past a minute, a cheer after 2 failed test runs in a row, snow lines in December ("Let it snow! ❄️"), a New Year's Eve line on 31 Dec from 18:00 and "Happy New Year!" on the first finished turn of 1 Jan (local time) (⌘K → *Capy Plus: toggle comic bubbles* switches to the plain style) | ✅ desktop | ✅ desktop | ✅ desktop |
 | ⌘K → **Pet the capybara** | ✅ desktop | ✅ desktop | ✅ desktop |
 | **Seasonal top hat**: Santa hat in December, pumpkin around Halloween, straw sun hat + sunglasses in summer (`hermes capy season`) | ✅ | ✅ | ✅ |
 | `hermes capy status / select / say / season`, `/capy` in chat | ✅ | ✅ | ✅ |
