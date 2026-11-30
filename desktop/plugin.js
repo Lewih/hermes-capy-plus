@@ -208,11 +208,13 @@ export default {
     let interactAt = 0
     if (typeof ctx.pet.onInteract === 'function') {
       const unsubInteract = ctx.pet.onInteract((kind, info) => {
+        // Every touch (drop, throttled clicks too) wakes the sprite and re-arms ITS nap timer,
+        // so re-arm ours first, or the snoring outlives the sleep and "ZZZ…" shows on an awake pet.
+        if (!host.state.busy.get?.()) armNap() // no nap countdown mid-run
         const lines = (info?.asleep && WOKEN_LINES[kind]) || INTERACT_LINES[kind]
         const now = Date.now()
         if (!lines || now - interactAt < INTERACT_EVERY_MS) return
         interactAt = now
-        if (!host.state.busy.get?.()) armNap() // wakes it up; no nap countdown mid-run
         mood(pick(lines), { ttlMs: 3000 })
       })
       if (typeof unsubInteract === 'function') ctx.onDispose(unsubInteract)
