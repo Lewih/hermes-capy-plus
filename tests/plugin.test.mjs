@@ -69,11 +69,12 @@ test('bumpTally counts turns per local day', () => {
   assert.deepEqual(P.bumpTally({ day: '2026-12-02', turns: 9 }, '2026-12-03'), { day: '2026-12-03', turns: 1 })
 })
 
-test('turnLine: snack milestones, morning coffee on the first turn, else nothing', () => {
-  assert.match(P.turnLine(25, 15), /^That's 25 tasks today, /)
-  assert.ok(P.COFFEE.includes(P.turnLine(1, 8)))
-  assert.equal(P.turnLine(1, 14), null)
-  assert.equal(P.turnLine(2, 8), null)
+test('milestoneLine / coffeeLine: snack milestones; morning coffee on the first turn only', () => {
+  assert.match(P.milestoneLine(25), /^That's 25 tasks today, /)
+  assert.equal(P.milestoneLine(24), null)
+  assert.ok(P.COFFEE.includes(P.coffeeLine(1, 8)))
+  assert.equal(P.coffeeLine(1, 14), null)
+  assert.equal(P.coffeeLine(2, 8), null)
 })
 
 test('December mixes snowy lines into the ambient ones (local date)', () => {

@@ -66,11 +66,8 @@ const toolLines = name => (TOOL_LINES.find(([re]) => re.test(name || '')) || [])
 const pad = n => String(n).padStart(2, '0')
 const dayKey = (d = new Date()) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
 const bumpTally = (tally, day) => ({ day, turns: tally?.day === day ? tally.turns + 1 : 1 })
-const isMilestone = n => MILESTONES.includes(n)
-const turnLine = (turns, hour) =>
-  isMilestone(turns) ? `That's ${turns} tasks today, ${pick(SNACKS)}`
-  : turns === 1 && hour >= 6 && hour < 11 ? pick(COFFEE)
-  : null
+const milestoneLine = turns => (MILESTONES.includes(turns) ? `That's ${turns} tasks today, ${pick(SNACKS)}` : null)
+const coffeeLine = (turns, hour) => (turns === 1 && hour >= 6 && hour < 11 ? pick(COFFEE) : null)
 
 const canRemark = (now, toolAt, moodAt) => now - toolAt >= TOOL_EVERY_MS && now - moodAt >= MOOD_QUIET_MS
 const isTestCommand = cmd => typeof cmd === 'string' && TEST_CMD.test(cmd) && !NOT_TEST_CMD.test(cmd)
@@ -109,7 +106,7 @@ const seasonalLine = (now, seen) => {
 // (and refuses relative imports, so the helpers stay in this file).
 export { HAPPY, SAD, SLEEPY, BATH, COFFEE, SNACKS, SNOW_HAPPY, SNOW_SLEEPY, NYE, NEW_YEAR, LONG_RUN, TEST_STREAK }
 export { LONG_RUN_MS, LONG_RUN_RETRY_MS, canRemark, isTestCommand, testOutcome, testStreakLine }
-export { toolLines, dayKey, bumpTally, isMilestone, turnLine, happyLines, sleepyLines, seasonalLine }
+export { toolLines, dayKey, bumpTally, milestoneLine, coffeeLine, happyLines, sleepyLines, seasonalLine }
 
 // Comic look for this plugin's bubble only. Colours are deliberately ink-on-paper
 // (a comic panel), not theme colours, so it reads the same in light and dark.
@@ -248,20 +245,17 @@ export default {
       ctx.storage.set('tally', tally)
       const hour = now.getHours()
       const hourKey = `${tally.day}T${hour}`
+      const milestone = milestoneLine(tally.turns)
+      const season = !milestone && seasonalLine(now, ctx.storage.get('seasonal', ''))
+      if (season) ctx.storage.set('seasonal', season.key) // shown below: it outranks all but a milestone
+      const late = () => {
+        if (hour >= 5 || lateHour === hourKey) return null
+        lateHour = hourKey
+        return pick(LATE)
+      }
       // Precedence: snack milestone > New Year's Eve / New Year (once a year; a milestone turn defers
       // it to the next turn) > morning coffee > late-night > HAPPY (+ snow in December).
-      let line = isMilestone(tally.turns) ? turnLine(tally.turns, hour) : null
-      const season = !line && seasonalLine(now, ctx.storage.get('seasonal', ''))
-      if (season) {
-        ctx.storage.set('seasonal', season.key)
-        line = season.line
-      }
-      line = line || turnLine(tally.turns, hour)
-      if (!line && hour < 5 && lateHour !== hourKey) {
-        lateHour = hourKey
-        line = pick(LATE)
-      }
-      mood(line || pick(happyLines(now)))
+      mood(milestone || season?.line || coffeeLine(tally.turns, hour) || late() || pick(happyLines(now)))
     })
 
     // Named on tool.start already, so the remark lands while the tool is still running.
@@ -283,17 +277,13 @@ export default {
       const outcome = testOutcome(payload)
       if (outcome) testStreak = outcome === 'fail' ? testStreak + 1 : 0
       const cheer = outcome === 'fail' && testStreakLine(testStreak)
+      // WHY: SAD/bath read only the top-level `error` (what the host itself flags), so a grep exiting 1
+      // stays quiet; the test streak reads result.exit_code, as a red test run is a real failure.
+      failStreak = payload?.error ? failStreak + 1 : 0
       // One bubble per event. Precedence: test-streak cheer > bath (3rd failed tool in a row) > SAD.
-      // The cheer is the more specific read; the bath still fires on any 3rd failure without a cheer.
-      if (!payload?.error) {
-        failStreak = 0
-        if (cheer) mood(cheer, { ttlMs: 6000 })
-        return
-      }
-      failStreak += 1
       if (cheer) mood(cheer, { ttlMs: 6000 })
       else if (failStreak === 3) mood(pick(BATH), { tone: 'error', ttlMs: 6000 })
-      else mood(pick(SAD), { tone: 'error', ttlMs: 6000 })
+      else if (failStreak) mood(pick(SAD), { tone: 'error', ttlMs: 6000 })
     })
 
     // Pointer interactions (newer hosts only; 'drop' stays quiet, 'land' follows it).
