@@ -21,7 +21,8 @@ globalThis.__capySdk = {
 const stubbed = source.replace(SDK_IMPORT, 'const { host, PALETTE_AREA } = globalThis.__capySdk')
 const P = await import('data:text/javascript,' + encodeURIComponent(stubbed))
 
-// A registered plugin against a fake ctx. Timers are recorded, not run: fire them with tick().
+// A registered plugin against a fake ctx. Timers are recorded with a due time on Date.now()'s clock,
+// not run: flush() runs the ones that are due, as the host would.
 async function mount() {
   const handlers = {}
   const timers = []
@@ -33,7 +34,7 @@ async function mount() {
     register() {},
     onEvent: (type, fn) => void (handlers[type] = fn),
     setTimeout: (fn, ms) => {
-      const t = { fn, ms, live: true }
+      const t = { fn, due: Date.now() + ms, live: true }
       timers.push(t)
       return () => void (t.live = false)
     },
@@ -43,9 +44,8 @@ async function mount() {
   P.default.register(ctx)
   await new Promise(resolve => setImmediate(resolve)) // pet.info.meta → active
   const emit = (type, payload, extra = {}) => handlers[type]?.({ type, payload, ...extra })
-  // Run (once) every live timer of exactly `ms`, as the host would after that delay.
-  const tick = ms => timers.filter(t => t.live && t.ms === ms).forEach(t => ((t.live = false), t.fn()))
-  return { ctx, emit, tick, said, store, timers }
+  const flush = () => timers.filter(t => t.live && t.due <= Date.now()).forEach(t => ((t.live = false), t.fn()))
+  return { ctx, emit, flush, said, store, timers }
 }
 
 function withClock(start, fn) {
@@ -121,6 +121,112 @@ test('wiring: a snack milestone keeps its turn; the seasonal line waits for the 
   pet.emit('message.complete', {})
   assert.ok(P.NYE.includes(pet.said.at(-1).text))
 })
+
+test('isTestCommand spots common test runners, not look-alikes', () => {
+  for (const cmd of ['pytest -q', 'cd repo && uv run pytest tests/', 'python3 -m pytest -x', 'npx vitest run',
+    'npm test', 'npm run test -- --ci', 'pnpm test', 'yarn test', 'jest --ci', 'cargo test --all', 'go test ./...',
+    'scripts/test.sh', './scripts/test.sh -q', 'node --test tests/', 'make test'])
+    assert.ok(P.isTestCommand(cmd), cmd)
+  for (const cmd of ['ls -la', 'cat latest.txt', 'echo testing', 'npm run build', 'pip install pytest',
+    'npm install -D vitest', 'git commit -m "fix pytest config"', 'cat pytest.ini', 'vim jest.config.js', '', undefined])
+    assert.ok(!P.isTestCommand(cmd), String(cmd))
+})
+
+const run = (command, result, extra = {}) => ({ tool_id: 'x', name: 'terminal', args: { command }, result, ...extra })
+
+test('testOutcome reads the exit code / error flag of terminal test runs only', () => {
+  assert.equal(P.testOutcome(run('pytest', { output: '1 failed', exit_code: 1, error: null })), 'fail')
+  assert.equal(P.testOutcome(run('pytest', { output: '8 passed', exit_code: 0, error: null })), 'pass')
+  assert.equal(P.testOutcome(run('pytest', { output: '', exit_code: 0, error: 'timed out' })), 'fail')
+  assert.equal(P.testOutcome(run('pytest', 'raw text', { error: 'exit code 2' })), 'fail')
+  assert.equal(P.testOutcome(run('ls', { exit_code: 1 })), null)
+  assert.equal(P.testOutcome({ name: 'execute_code', args: { code: 'pytest' }, result: { exit_code: 1 } }), null)
+  assert.equal(P.testOutcome({ ...run('pytest', { session_id: 'p1' }), args: { command: 'pytest', background: true } }), null)
+  assert.equal(P.testOutcome({ name: 'terminal' }), null)
+  assert.equal(P.testOutcome(undefined), null)
+})
+
+test('testStreakLine cheers at 2 failed runs in a row, then every 3rd more', () => {
+  const fired = [1, 2, 3, 4, 5, 6, 7, 8].filter(n => P.testStreakLine(n))
+  assert.deepEqual(fired, [2, 5, 8])
+  assert.ok(P.TEST_STREAK.includes(P.testStreakLine(2)))
+})
+
+test('canRemark: 45 s since the last tool remark and 8 s since a mood bubble', () => {
+  assert.ok(P.canRemark(100_000, 55_000, 92_000))
+  assert.ok(!P.canRemark(100_000, 55_001, 0))
+  assert.ok(!P.canRemark(100_000, 0, 92_001))
+})
+
+test('wiring: one patient line per tool call still running after 60 s', () =>
+  withClock(1e12, async clock => {
+    const pet = await mount()
+    pet.emit('tool.start', { tool_id: 'slow', name: 'terminal', args: { command: 'make' } })
+    assert.equal(pet.said.length, 1) // the usual "*tap tap*"
+    clock.now += P.LONG_RUN_MS - 1
+    pet.flush()
+    assert.equal(pet.said.length, 1)
+    clock.now += 1
+    pet.flush()
+    assert.equal(pet.said.length, 2)
+    assert.ok(P.LONG_RUN.includes(pet.said[1].text))
+    assert.equal(pet.said[1].id, 'tool')
+    for (let i = 0; i < 8; i++) (clock.now += P.LONG_RUN_RETRY_MS), pet.flush()
+    assert.equal(pet.said.length, 2, 'never twice for the same call')
+    pet.emit('tool.complete', run('make', { exit_code: 0 }, { tool_id: 'slow' }))
+    assert.equal(pet.said.length, 2)
+  }))
+
+test('wiring: a call that finishes in time stays quiet; a throttled one waits its turn', () =>
+  withClock(1e12, async clock => {
+    const pet = await mount()
+    pet.emit('tool.start', { tool_id: 'quick', name: 'terminal', args: { command: 'ls' } })
+    clock.now += 30_000
+    pet.emit('tool.complete', run('ls', { exit_code: 0 }, { tool_id: 'quick' }))
+    pet.emit('tool.start', { tool_id: 'slow', name: 'web_extract', args: {} }) // throttled: no remark
+    clock.now += 30_000
+    pet.flush() // quick's check was cancelled; slow's is not due yet
+    assert.equal(pet.said.length, 1)
+    clock.now += 28_000
+    pet.emit('tool.complete', { tool_id: 'other', name: 'read_file', error: 'boom' }) // a mood bubble
+    clock.now += 2_000
+    pet.flush() // slow is due, but the mood bubble is still fresh
+    assert.equal(pet.said.length, 2)
+    clock.now += P.LONG_RUN_RETRY_MS
+    pet.flush()
+    assert.ok(P.LONG_RUN.includes(pet.said.at(-1).text))
+    assert.equal(pet.said.length, 3)
+  }))
+
+test('wiring: two failed test runs in a row get a cheer; a passing run resets the streak', () =>
+  withClock(1e12, async clock => {
+    const pet = await mount()
+    const fail = run('pytest -q', { output: '1 failed', exit_code: 1, error: null })
+    const pass = run('pytest -q', { output: '9 passed', exit_code: 0, error: null })
+    pet.emit('tool.complete', fail)
+    assert.equal(pet.said.length, 0) // no top-level error flag: the host shows nothing either
+    pet.emit('tool.complete', run('cat x', { exit_code: 0 })) // other tools neither count nor reset
+    pet.emit('tool.complete', fail)
+    assert.ok(P.TEST_STREAK.includes(pet.said.at(-1).text))
+    pet.emit('tool.complete', pass)
+    pet.emit('tool.complete', fail)
+    assert.equal(pet.said.length, 1)
+    pet.emit('tool.complete', fail)
+    assert.equal(pet.said.length, 2)
+  }))
+
+test('wiring: test-streak line beats the bath line on the same event; bath still fires otherwise', () =>
+  withClock(1e12, async () => {
+    const pet = await mount()
+    const failErr = run('npm test', { exit_code: 1 }, { error: 'exit code 1' })
+    pet.emit('tool.complete', failErr)
+    assert.ok(P.SAD.includes(pet.said.at(-1).text))
+    pet.emit('tool.complete', failErr)
+    assert.ok(P.TEST_STREAK.includes(pet.said.at(-1).text))
+    pet.emit('tool.complete', failErr) // 3rd failed tool, test streak 3 (no cheer) → bath
+    assert.ok(P.BATH.includes(pet.said.at(-1).text))
+    assert.equal(pet.said.length, 3, 'one bubble per event')
+  }))
 
 test('wiring: a tool remark on tool.start, then the 45 s throttle', () =>
   withClock(1e12, async clock => {

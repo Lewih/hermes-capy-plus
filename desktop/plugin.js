@@ -5,7 +5,8 @@
  * Also: throttled remarks on the tool being run ("sniff sniff 🔍"), a daily
  * turn tally with snack milestones, a bath after 3 failed tools in a row, a
  * morning coffee joke and a late-night "go to bed"; snowy lines in December, a New
- * Year's Eve line (31 Dec from 18:00) and "Happy New Year!" (1 Jan). On hosts with pointer
+ * Year's Eve line (31 Dec from 18:00) and "Happy New Year!" (1 Jan); a patient onsen line
+ * when one tool call runs past 60 s, and a cheer after 2 failed test runs in a row. On hosts with pointer
  * interactions (ctx.pet.onInteract): "SQUEAK!" on a poke, "Wheee?!" when picked
  * up, "Oof!" on landing; grumpy lines instead when the host says it was asleep (cb(kind, { asleep })).
  *
@@ -55,6 +56,21 @@ const TOOL_LINES = [
 const MILESTONES = [10, 25, 50, 100]
 const TOOL_EVERY_MS = 45 * 1000
 const MOOD_QUIET_MS = 8 * 1000 // longer than any mood ttl, so a tool remark never lands on a mood bubble
+// One tool call still running after LONG_RUN_MS: one patient line (shares the tool-remark throttle;
+// when throttled, re-checked every LONG_RUN_RETRY_MS while the call runs). clarify waits on the user.
+const LONG_RUN_MS = 60 * 1000
+const LONG_RUN_RETRY_MS = 15 * 1000
+const LONG_RUN_SKIP = /^clarify$/
+const LONG_RUN = ["Still going… I'll wait in the hot spring ♨️", "Take your time, I'm soaking 🛁", 'Patience is a capybara virtue… ♨️', '*soaks patiently* ♨️🍊']
+// Failed test runs in a row (terminal test commands only): a cheer at 2, then every 3rd more.
+const TEST_STREAK = ["Red again? You've got this! 💪", 'Grumpy tests today. One more go! 🍊', 'Every red test is a clue 🔍', "Deep breath… we'll get them 🌿"]
+const TEST_CMD = new RegExp([
+  String.raw`\b(pytest|vitest|jest|mocha|tox|nox|rspec|phpunit)\b(?!\.)`, // not pytest.ini / jest.config.js
+  String.raw`\b(npm|pnpm|yarn|bun|deno)\s+(run\s+)?test\b`,
+  String.raw`\bcargo\s+(test|nextest)\b`, String.raw`\bgo\s+test\b`, String.raw`\bpython3?\s+-m\s+(pytest|unittest)\b`,
+  String.raw`\bnode\s+--test\b`, String.raw`\bmake\s+(test|check)\b`, String.raw`(^|[\s/])test\.sh\b`
+].join('|'))
+const NOT_TEST_CMD = /^\s*git\s|\b(install|add|uninstall|remove)\b/ // "pip install pytest", commit messages
 
 const pick = list => list[Math.floor(Math.random() * list.length)]
 const toolLines = name => (TOOL_LINES.find(([re]) => re.test(name || '')) || [])[1]
@@ -66,6 +82,25 @@ const turnLine = (turns, hour) =>
   isMilestone(turns) ? `That's ${turns} tasks today, ${pick(SNACKS)}`
   : turns === 1 && hour >= 6 && hour < 11 ? pick(COFFEE)
   : null
+
+const canRemark = (now, toolAt, moodAt) => now - toolAt >= TOOL_EVERY_MS && now - moodAt >= MOOD_QUIET_MS
+const isTestCommand = cmd => typeof cmd === 'string' && TEST_CMD.test(cmd) && !NOT_TEST_CMD.test(cmd)
+// tool.complete carries a top-level `error` only on some hosts; the gateway's own verdict rides in
+// `result` (terminal: { output, exit_code, error }).
+const toolFailed = payload => {
+  const r = payload && payload.result
+  if (payload && (payload.error || payload.is_error === true)) return true
+  if (!r || typeof r !== 'object') return false
+  return (typeof r.error === 'string' && r.error.trim() !== '') || r.success === false
+    || (typeof r.exit_code === 'number' && r.exit_code !== 0)
+}
+// 'fail' | 'pass' for a finished foreground terminal test run, else null (not a test: leaves the streak alone).
+const testOutcome = payload => {
+  const args = payload && payload.args
+  if (!args || payload.name !== 'terminal' || args.background || !isTestCommand(args.command)) return null
+  return toolFailed(payload) ? 'fail' : 'pass'
+}
+const testStreakLine = streak => (streak >= 2 && (streak - 2) % 3 === 0 ? pick(TEST_STREAK) : null)
 
 // Date logic takes `now` (local time) so tests can pin it.
 const isDecember = now => now.getMonth() === 11
@@ -83,7 +118,8 @@ const seasonalLine = (now, seen) => {
 
 // Named exports are for tests/plugin.test.mjs only; the host reads just the default export
 // (and refuses relative imports, so the helpers stay in this file).
-export { HAPPY, SLEEPY, COFFEE, SNACKS, SNOW_HAPPY, SNOW_SLEEPY, NYE, NEW_YEAR }
+export { HAPPY, SAD, SLEEPY, BATH, COFFEE, SNACKS, SNOW_HAPPY, SNOW_SLEEPY, NYE, NEW_YEAR, LONG_RUN, TEST_STREAK }
+export { LONG_RUN_MS, LONG_RUN_RETRY_MS, canRemark, isTestCommand, testOutcome, testStreakLine }
 export { toolLines, dayKey, bumpTally, isMilestone, turnLine, happyLines, sleepyLines, seasonalLine }
 
 // Comic look for this plugin's bubble only. Colours are deliberately ink-on-paper
@@ -134,7 +170,9 @@ export default {
     let moodAt = 0
     let toolAt = 0
     let failStreak = 0
+    let testStreak = 0
     let lateHour = ''
+    const running = new Map() // tool_id → cancel for its pending long-run check
 
     // --- comic style (on by default, remembered per device) ---
     const applyStyle = on => {
@@ -195,9 +233,30 @@ export default {
       if (typeof unsubBusy === 'function') unsubBusy()
     })
 
+    const callId = payload => payload && (payload.tool_id || payload.tool_call_id)
+    const forgetRun = id => {
+      running.get(id)?.()
+      running.delete(id)
+    }
+    const watchLongRun = (id, name) => {
+      if (!id || running.has(id) || LONG_RUN_SKIP.test(name || '')) return
+      const check = delay =>
+        running.set(id, ctx.setTimeout(() => {
+          if (!running.has(id)) return
+          const now = Date.now()
+          if (!canRemark(now, toolAt, moodAt)) return void check(LONG_RUN_RETRY_MS)
+          running.delete(id) // once per call
+          toolAt = now
+          say(pick(LONG_RUN), { id: 'tool', ttlMs: 5000 })
+        }, delay))
+      check(LONG_RUN_MS)
+    }
+
     ctx.onEvent('message.complete', ({ replayed } = {}) => {
       armNap()
       if (replayed) return
+      running.forEach(cancel => cancel()) // the turn is over: no call of it is still running
+      running.clear()
       failStreak = 0
       const now = new Date()
       const tally = bumpTally(ctx.storage.get('tally', null), dayKey(now))
@@ -222,18 +281,33 @@ export default {
 
     // Named on tool.start already, so the remark lands while the tool is still running.
     ctx.onEvent('tool.start', ({ payload, replayed } = {}) => {
-      const lines = !replayed && toolLines(payload && payload.name)
+      if (replayed) return
+      watchLongRun(callId(payload), payload && payload.name)
+      const lines = toolLines(payload && payload.name)
       const now = Date.now()
-      if (!lines || now - toolAt < TOOL_EVERY_MS || now - moodAt < MOOD_QUIET_MS) return
+      if (!lines || !canRemark(now, toolAt, moodAt)) return
       toolAt = now
       say(pick(lines), { id: 'tool', ttlMs: 3500 })
     })
 
     ctx.onEvent('tool.complete', ({ payload, replayed } = {}) => {
       if (replayed) return
-      if (!(payload && payload.error)) return void (failStreak = 0)
+      forgetRun(callId(payload))
+      // Test streak: only terminal test runs count; a passing one resets it, other tools leave it alone.
+      // It also sees exit-code failures that carry no top-level `error` (which stay bubble-less otherwise).
+      const outcome = testOutcome(payload)
+      if (outcome) testStreak = outcome === 'fail' ? testStreak + 1 : 0
+      const cheer = outcome === 'fail' && testStreakLine(testStreak)
+      // One bubble per event. Precedence: test-streak cheer > bath (3rd failed tool in a row) > SAD.
+      // The cheer is the more specific read; the bath still fires on any 3rd failure without a cheer.
+      if (!(payload && payload.error)) {
+        failStreak = 0
+        if (cheer) mood(cheer, { ttlMs: 6000 })
+        return
+      }
       failStreak += 1
-      if (failStreak === 3) mood(pick(BATH), { tone: 'error', ttlMs: 6000 })
+      if (cheer) mood(cheer, { ttlMs: 6000 })
+      else if (failStreak === 3) mood(pick(BATH), { tone: 'error', ttlMs: 6000 })
       else mood(pick(SAD), { tone: 'error', ttlMs: 6000 })
     })
 
