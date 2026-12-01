@@ -355,6 +355,7 @@ test('wiring: ⌘K Feed the capybara munches (row-name reaction where the host h
   for (const k of ['feed', 'snack', 'capy', 'food']) assert.ok(pet.commands.feed.keywords.includes(k), k)
   pet.palette.feed()
   assert.ok(P.FED.includes(pet.said.at(-1).text))
+  for (const line of P.FED) assert.match(line, /🌿/, 'the munching row shows grass, so every line is about grass')
   assert.deepEqual(pet.reacted, [{ name: 'munching', ms: 3000 }])
   assert.equal(pet.store.get('stats').snacks, 1)
   const old = await mount({ react: false }) // older hosts: no ctx.pet.react, still a bubble

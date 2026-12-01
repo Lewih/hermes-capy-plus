@@ -65,7 +65,8 @@ const GREEN = ['All green! 🎉', 'Fixed it! SQUEAK! ✨', 'Green at last! 🌿�
 const COMMITTED = ['Committed! 📦', 'Snapshot saved! 📸', 'Into the box it goes! 📦', '*stamps it* Committed! ✍️']
 const SHIPPED = ['Shipped! 🚀', 'WHOOSH! Off it goes 🚀', 'To the cloud! ☁️', 'Pushed! SQUEAK! 🚀']
 const GIT_CMD = /^\s*git\s+(?:-C\s+\S+\s+)?(commit|push)\b(?!.*--dry-run)/
-const FED = ['CRUNCH! 🍉', 'Nom nom nom 🌿', 'Oranges! My favourite 🍊', '*happy munching* 🌽']
+// The munching row shows a blade of grass, so the lines stay on grass.
+const FED = ['Fresh grass! 🌿', 'Nom nom nom 🌿', 'Crunchy greens! 🌿', '*happy munching* 🌿']
 // Stretch: a session is turns with gaps of at most SESSION_GAP_MS; one line 50 min in, at most hourly.
 const STRETCH = ['Stretch break? 🧘', 'Big capybara stretch! Your turn? 🧘', 'Paws up, shoulders back! 🧘', 'A little walk? I\'ll guard the code 🐾']
 const STRETCH_AFTER_MS = 50 * 60 * 1000
