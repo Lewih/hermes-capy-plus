@@ -1,6 +1,6 @@
 # Capy Plus 🦫 — a capybara pet for Hermes
 
-![Capy Plus](docs/capy-plus.gif)
+![Capy Plus](docs/capy-plus.gif?v=2)
 
 A calm capybara in a top hat, carrying its cache box, for the [Hermes Agent](https://github.com/NousResearch/hermes-agent) pet.
 While idle it munches grass or hosts a little bird on its top hat. While the agent works it thinks, dances, tinkers, juggles oranges or types on a tiny laptop, and it only runs (kicking up dust) when it actually roams the window.
