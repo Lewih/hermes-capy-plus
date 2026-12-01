@@ -980,13 +980,27 @@ def canvas(fn, size, o=0, scale=4):
     return big.resize(size, Image.LANCZOS)
 
 
-def front(under=None, face=None):
-    """Front-facing source frame on a padded canvas: limbs `under` the body, face edits on top."""
+def box_unheld():
+    """The front frame with the paws that grip the box painted out, for poses whose arms are elsewhere:
+    fur where the paws were, and the box's side panels copied up from a clean row below the grip."""
+    im = cell(9, 0).copy()
+    px = im.load()
+    for y in range(122, 162):  # paws and claws, outside the box
+        for x in (*range(38, 60), *range(134, 157)):
+            px[x, y] = FUR
+    for y in range(128, 161):  # side panels (ink, brown side, edge), straight down to the clean row
+        for x in (*range(58, 72), *range(122, 134)):
+            px[x, y] = px[x, 162]
+    return im
+
+
+def front(under=None, face=None, base=None):
+    """Front-facing source frame (or `base`) on a padded canvas: limbs `under` the body, face edits on top."""
     size = (W + 2 * PAD, H + 2 * PAD)
     out = Image.new("RGBA", size, (0, 0, 0, 0))
     if under:
         out.alpha_composite(canvas(under, size, PAD))
-    out.alpha_composite(cell(9, 0), (PAD, PAD))
+    out.alpha_composite(base or cell(9, 0), (PAD, PAD))
     if face:
         out.alpha_composite(canvas(face, size, PAD))
     return out
@@ -1180,12 +1194,10 @@ def falling():
                 limb(p, (sxp, syp), (96 + side * 80, 80 - 6 * side * wob), 24, 13)
 
         def face(p):
-            for x in (56, 138):  # paws are up in the air now: fur over the ones on the box
-                p.ell(x, 146, 15, 17, fill=FUR)
             eyes_wide(p)
             mouth_o(p, 7.5, 87)
         kw = dict(sc=0.74, rot=3 * wob, anchor=(96, 110), at=(96, 126))
-        body = place(front(limbs, face), **kw)
+        body = place(front(limbs, face, base=box_unheld()), **kw)  # paws are up in the air now
         anchor = place(front(), **kw)
 
         def fx(p, t=t):
