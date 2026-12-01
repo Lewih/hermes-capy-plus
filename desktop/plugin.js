@@ -1,6 +1,6 @@
 /**
  * Capy Plus — desktop half: comic-book speech bubbles over the core pet while Capy Plus is the
- * active pet (turn, tool, nap, seasonal and pointer lines; the README lists them all).
+ * active pet (turn, tool, git, nap, seasonal, stretch and pointer lines; the README lists them all).
  * The bubble is the host's own (ctx.pet.say); this plugin only restyles ITS bubble (scoped to
  * data-pet-plugin="capy-plus") with an injected <style> removed on dispose (⌘K toggles it).
  * Plain ESM, loaded uncompiled: only @hermes/plugin-sdk / react resolve, no relative imports.
@@ -60,6 +60,17 @@ const TEST_CMD = new RegExp([
   String.raw`\bnode\s+--test\b`, String.raw`\bmake\s+(test|check)\b`, String.raw`(^|[\s/])test\.sh\b`
 ].join('|'))
 const NOT_TEST_CMD = /^\s*git\s|\b(install|add|uninstall|remove)\b/ // "pip install pytest", commit messages
+// A passing run right after 2+ red ones (read before the reset).
+const GREEN = ['All green! 🎉', 'Fixed it! SQUEAK! ✨', 'Green at last! 🌿🎉', "Told you we'd get them! 💚"]
+const COMMITTED = ['Committed! 📦', 'Snapshot saved! 📸', 'Into the box it goes! 📦', '*stamps it* Committed! ✍️']
+const SHIPPED = ['Shipped! 🚀', 'WHOOSH! Off it goes 🚀', 'To the cloud! ☁️', 'Pushed! SQUEAK! 🚀']
+const GIT_CMD = /^\s*git\s+(?:-C\s+\S+\s+)?(commit|push)\b(?!.*--dry-run)/
+const FED = ['CRUNCH! 🍉', 'Nom nom nom 🌿', 'Oranges! My favourite 🍊', '*happy munching* 🌽']
+// Stretch: a session is turns with gaps of at most SESSION_GAP_MS; one line 50 min in, at most hourly.
+const STRETCH = ['Stretch break? 🧘', 'Big capybara stretch! Your turn? 🧘', 'Paws up, shoulders back! 🧘', 'A little walk? I\'ll guard the code 🐾']
+const STRETCH_AFTER_MS = 50 * 60 * 1000
+const STRETCH_EVERY_MS = 60 * 60 * 1000
+const SESSION_GAP_MS = 10 * 60 * 1000
 
 const pick = list => list[Math.floor(Math.random() * list.length)]
 const toolLines = name => (TOOL_LINES.find(([re]) => re.test(name || '')) || [])[1]
@@ -91,6 +102,29 @@ const testOutcome = payload => {
   return toolFailed(payload) ? 'fail' : 'pass'
 }
 const testStreakLine = streak => (streak >= 2 && (streak - 2) % 3 === 0 ? pick(TEST_STREAK) : null)
+// A line for a successful foreground terminal call whose last command is a real git commit / push.
+const gitLine = payload => {
+  const args = payload?.args
+  if (payload?.name !== 'terminal' || !args || args.background || toolFailed(payload)) return null
+  const verb = lastCommand(args.command).match(GIT_CMD)?.[1]
+  return verb ? pick(verb === 'commit' ? COMMITTED : SHIPPED) : null
+}
+
+// Per-day counters for ⌘K today's stats (turns stay in 'tally').
+const todayStats = (stats, day) => (stats?.day === day ? stats : { day, tools: 0, failed: 0, tests: 0, snacks: 0 })
+const bumpStats = (stats, day, inc) => {
+  const s = { ...todayStats(stats, day) }
+  for (const [k, n] of Object.entries(inc)) s[k] += n
+  return s
+}
+const count = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`
+const statsLine = (stats, tally, day) => {
+  const s = todayStats(stats, day)
+  const turns = tally?.day === day ? tally.turns : 0
+  return `Today: ${count(turns, 'turn')} · ${count(s.tools, 'tool')} · ${s.failed} failed · ${count(s.tests, 'test run')} · ${count(s.snacks, 'snack')} 🍉`
+}
+const stretchDue = (now, sessionAt, stretchAt) =>
+  sessionAt !== null && now - sessionAt >= STRETCH_AFTER_MS && now - stretchAt >= STRETCH_EVERY_MS
 
 // Date logic takes `now` (local time) so tests can pin it.
 const isDecember = now => now.getMonth() === 11
@@ -109,6 +143,7 @@ const seasonalLine = (now, seen) => {
 // Named exports are for tests/plugin.test.mjs only; the host reads just the default export
 // (and refuses relative imports, so the helpers stay in this file).
 export { HAPPY, SAD, SLEEPY, BATH, COFFEE, SNACKS, SNOW_HAPPY, SNOW_SLEEPY, NYE, NEW_YEAR, LONG_RUN, TEST_STREAK }
+export { GREEN, COMMITTED, SHIPPED, FED, STRETCH, gitLine, bumpStats, statsLine, stretchDue }
 export { LONG_RUN_MS, LONG_RUN_RETRY_MS, canRemark, isTestCommand, testOutcome, testStreakLine, toolFailed }
 export { toolLines, dayKey, bumpTally, milestoneLine, coffeeLine, happyLines, sleepyLines, seasonalLine }
 
@@ -162,6 +197,9 @@ export default {
     let failStreak = 0
     let testStreak = 0
     let lateHour = ''
+    let sessionAt = null // start of the current run of near-continuous work (stretch reminder)
+    let workedAt = 0 // last busy flip
+    let stretchAt = -Infinity
     const running = new Map() // tool_id → cancel for its pending long-run check
 
     // --- comic style (on by default, remembered per device) ---
@@ -197,6 +235,11 @@ export default {
       ctx.pet.clear('tool')
       say(text, { id: 'mood', ttlMs: 5000, ...opts })
     }
+    // Plays a pet.json row by name on newer hosts (older ones lack react or ignore unknown names).
+    const react = (name, opts) => {
+      if (active) ctx.pet.react?.(name, opts)
+    }
+    const bump = inc => ctx.storage.set('stats', bumpStats(ctx.storage.get('stats', null), dayKey(), inc))
 
     const stopNap = () => {
       cancelNap()
@@ -246,6 +289,9 @@ export default {
     // its own then) and forgets its calls, even with no message.complete (interrupted, errored).
     // (On unload the host clears ctx timers and this plugin's pet lines itself.)
     ctx.onDispose(host.state.busy.subscribe(busy => {
+      const now = Date.now()
+      if (busy && (sessionAt === null || now - workedAt > SESSION_GAP_MS)) sessionAt = now
+      workedAt = now
       if (busy) return stopNap()
       armNap()
       forgetRuns()
@@ -264,14 +310,17 @@ export default {
       const milestone = milestoneLine(tally.turns)
       const season = !milestone && seasonalLine(now, ctx.storage.get('seasonal', ''))
       if (season) ctx.storage.set('seasonal', season.key) // shown below: it outranks all but a milestone
+      // A stretch only spends its hourly slot on a turn it actually gets.
+      const stretch = !milestone && !season && ctx.storage.get('stretch', true) && stretchDue(Date.now(), sessionAt, stretchAt)
+      if (stretch) stretchAt = Date.now()
       const late = () => {
         if (hour >= 5 || lateHour === hourKey) return null
         lateHour = hourKey
         return pick(LATE)
       }
       // Precedence: snack milestone > New Year's Eve / New Year (once a year; a milestone turn defers
-      // it to the next turn) > morning coffee > late-night > HAPPY (+ snow in December).
-      mood(milestone || season?.line || coffeeLine(tally.turns, hour) || late() || pick(happyLines(now)))
+      // it to the next turn) > stretch break > morning coffee > late-night > HAPPY (+ snow in December).
+      mood(milestone || season?.line || (stretch && pick(STRETCH)) || coffeeLine(tally.turns, hour) || late() || pick(happyLines(now)))
     })
 
     // Named on tool.start already, so the remark lands while the tool is still running.
@@ -290,13 +339,22 @@ export default {
       forgetRun(callId(payload))
       // Test streak: only terminal test runs count; a passing one resets it, other tools leave it alone.
       const outcome = testOutcome(payload)
+      const comeback = outcome === 'pass' && testStreak >= 2
       if (outcome) testStreak = outcome === 'fail' ? testStreak + 1 : 0
       const cheer = outcome === 'fail' && testStreakLine(testStreak)
-      failStreak = toolFailed(payload) ? failStreak + 1 : 0
-      // One bubble per event. Precedence: test-streak cheer > bath (3rd failed tool in a row) > SAD.
+      const failed = toolFailed(payload)
+      failStreak = failed ? failStreak + 1 : 0
+      bump({ tools: 1, failed: Number(failed), tests: Number(Boolean(outcome)) })
+      // One bubble per event. Precedence: test-streak cheer > bath (3rd failed tool in a row) > SAD
+      // > red→green cheer > git commit / push.
+      const git = gitLine(payload)
       if (cheer) mood(cheer, { ttlMs: 6000 })
       else if (failStreak === 3) mood(pick(BATH), { tone: 'error', ttlMs: 6000 })
       else if (failStreak) mood(pick(SAD), { tone: 'error', ttlMs: 6000 })
+      else if (comeback) {
+        mood(pick(GREEN), { ttlMs: 6000 })
+        react('jump')
+      } else if (git) mood(git)
     })
 
     // Pointer interactions (newer hosts only; 'drop' stays quiet, 'land' follows it).
@@ -319,6 +377,9 @@ export default {
     refreshActive()
     ctx.setInterval(refreshActive, 60000)
 
+    const notActive = () =>
+      host.notify({ kind: 'info', message: 'Capy Plus is not your active pet — run `hermes capy select`.' })
+
     ctx.register({
       id: 'pet',
       area: PALETTE_AREA,
@@ -329,7 +390,54 @@ export default {
         run: () => {
           rearmNap()
           if (active) mood(pick(PETTED))
-          else host.notify({ kind: 'info', message: 'Capy Plus is not your active pet — run `hermes capy select`.' })
+          else notActive()
+        }
+      }
+    })
+
+    ctx.register({
+      id: 'feed',
+      area: PALETTE_AREA,
+      data: {
+        id: 'capy-plus.feed',
+        label: 'Feed the capybara',
+        keywords: ['feed', 'snack', 'capy', 'food'],
+        run: () => {
+          rearmNap()
+          if (!active) return notActive()
+          bump({ snacks: 1 })
+          mood(pick(FED), { ttlMs: 3000 })
+          react('munching', { ms: 3000 })
+        }
+      }
+    })
+
+    ctx.register({
+      id: 'stats',
+      area: PALETTE_AREA,
+      data: {
+        id: 'capy-plus.stats',
+        label: "Capy Plus: today's stats",
+        keywords: ['capy', 'stats', 'today', 'tally'],
+        run: () => {
+          const line = statsLine(ctx.storage.get('stats', null), ctx.storage.get('tally', null), dayKey())
+          if (active) mood(line, { ttlMs: 8000 })
+          else host.notify({ kind: 'info', message: line })
+        }
+      }
+    })
+
+    ctx.register({
+      id: 'stretch',
+      area: PALETTE_AREA,
+      data: {
+        id: 'capy-plus.stretch',
+        label: 'Capy Plus: toggle stretch reminders',
+        keywords: ['capy', 'stretch', 'break', 'reminder'],
+        run: () => {
+          const next = !ctx.storage.get('stretch', true)
+          ctx.storage.set('stretch', next)
+          mood(next ? 'Stretch reminders on! 🧘' : 'No stretch nagging. More naps! 💤', { ttlMs: 4000 })
         }
       }
     })

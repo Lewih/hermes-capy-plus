@@ -23,7 +23,8 @@ const P = await import('data:text/javascript,' + encodeURIComponent(stubbed))
 
 // A registered plugin against a fake ctx. Timers are recorded with a due time on Date.now()'s clock,
 // not run: flush() runs the ones that are due, as the host would. busy is a nanostores-like atom
-// (subscribe calls back at once), idle at mount. `asleep` gives ctx.pet.asleep (newer hosts) that start value.
+// (subscribe calls back at once), idle at mount. `asleep` gives ctx.pet.asleep (newer hosts) that start value;
+// `react: false` drops ctx.pet.react (older hosts); another `slug` makes Capy Plus not the active pet.
 function fakeAtom(value) {
   const listeners = new Set()
   const a = { value, get: () => a.value, set: v => listeners.forEach(fn => fn((a.value = v))) }
@@ -31,11 +32,18 @@ function fakeAtom(value) {
   return a
 }
 
-async function mount({ asleep } = {}) {
+async function mount({ asleep, react = true, slug = 'capy-plus' } = {}) {
   const busy = fakeAtom(false)
   const sleeping = asleep === undefined ? undefined : fakeAtom(asleep)
-  globalThis.__capySdk.host.state.busy = busy
+  const notified = []
+  Object.assign(globalThis.__capySdk.host, {
+    state: { busy },
+    request: async () => ({ enabled: true, slug }),
+    notify: n => notified.push(n)
+  })
   const palette = {}
+  const commands = {}
+  const reacted = []
   let onInteract = () => undefined
   const handlers = {}
   const timers = []
@@ -46,7 +54,7 @@ async function mount({ asleep } = {}) {
   const ctx = {
     storage: { get: (k, d) => (store.has(k) ? store.get(k) : d), set: (k, v) => store.set(k, v) },
     onDispose() {},
-    register: c => void (palette[c.id] = c.data.run),
+    register: c => void ((palette[c.id] = c.data.run), (commands[c.id] = c.data)),
     onEvent: (type, fn) => void (handlers[type] = fn),
     setTimeout: (fn, ms) => {
       const t = { fn, due: Date.now() + ms, live: true }
@@ -61,6 +69,7 @@ async function mount({ asleep } = {}) {
     pet: {
       say: (text, opts) => said.push({ text, ...opts }), clear: id => cleared.push(id), visible: { get: () => true },
       onInteract: fn => void (onInteract = fn),
+      ...(react && { react: (name, opts) => reacted.push({ name, ...opts }) }),
       ...(sleeping && { asleep: sleeping })
     }
   }
@@ -69,7 +78,7 @@ async function mount({ asleep } = {}) {
   const emit = (type, payload, extra = {}) => handlers[type]?.({ type, payload, ...extra })
   const flush = () => timers.filter(t => t.live && t.due <= Date.now()).forEach(t => ((t.live = false), t.fn()))
   const interact = (kind, info = {}) => onInteract(kind, info)
-  return { ctx, emit, flush, said, cleared, store, timers, intervals, busy, asleep: sleeping, palette, interact }
+  return { ctx, emit, flush, said, cleared, store, timers, intervals, busy, asleep: sleeping, palette, commands, reacted, notified, interact }
 }
 
 function withClock(start, fn) {
@@ -235,11 +244,12 @@ test('wiring: two failed test runs in a row get a cheer; a passing run resets th
     pet.emit('tool.complete', fail)
     assert.ok(P.TEST_STREAK.includes(pet.said.at(-1).text))
     pet.emit('tool.complete', pass)
+    assert.ok(P.GREEN.includes(pet.said.at(-1).text)) // red→green
     pet.emit('tool.complete', fail)
     assert.ok(P.SAD.includes(pet.said.at(-1).text))
     pet.emit('tool.complete', fail)
     assert.ok(P.TEST_STREAK.includes(pet.said.at(-1).text))
-    assert.equal(pet.said.length, 4)
+    assert.equal(pet.said.length, 5)
   }))
 
 test('wiring: test-streak line beats the bath line on the same event; bath still fires otherwise', () =>
@@ -324,6 +334,9 @@ test('wiring: petting the capybara mid-run (⌘K, a poke, a mid-turn message) ne
     pet.palette.pet()
     later()
     assert.ok(!snored(), '⌘K Pet the capybara mid-run')
+    pet.palette.feed()
+    later()
+    assert.ok(!snored(), '⌘K Feed the capybara mid-run')
     pet.interact('poke')
     later()
     assert.ok(!snored(), 'poke mid-run')
@@ -334,6 +347,168 @@ test('wiring: petting the capybara mid-run (⌘K, a poke, a mid-turn message) ne
     later()
     assert.ok(snored(), 'naps once the turn is over')
   }))
+
+test('wiring: ⌘K Feed the capybara munches (row-name reaction where the host has it) and counts a snack', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: new Date(2026, 5, 10, 14, 0) })
+  const pet = await mount()
+  assert.equal(pet.commands.feed.id, 'capy-plus.feed')
+  for (const k of ['feed', 'snack', 'capy', 'food']) assert.ok(pet.commands.feed.keywords.includes(k), k)
+  pet.palette.feed()
+  assert.ok(P.FED.includes(pet.said.at(-1).text))
+  assert.deepEqual(pet.reacted, [{ name: 'munching', ms: 3000 }])
+  assert.equal(pet.store.get('stats').snacks, 1)
+  const old = await mount({ react: false }) // older hosts: no ctx.pet.react, still a bubble
+  old.palette.feed()
+  assert.ok(P.FED.includes(old.said.at(-1).text))
+  const other = await mount({ slug: 'someone-else' })
+  other.palette.feed()
+  assert.equal(other.said.length, 0)
+  assert.equal(other.reacted.length, 0)
+  assert.equal(other.notified.at(-1).kind, 'info')
+  assert.equal(other.store.get('stats'), undefined, 'no snack for a pet that is not on screen')
+})
+
+test('gitLine: a successful foreground git commit / push as the last command', () => {
+  assert.ok(P.COMMITTED.includes(P.gitLine(run('git add -A && git commit -m "wip"', { exit_code: 0 }))))
+  assert.ok(P.SHIPPED.includes(P.gitLine(run('git push origin main', { exit_code: 0, error: null }))))
+  assert.ok(P.SHIPPED.includes(P.gitLine(run('cd repo; git -C sub push', { exit_code: 0 }))))
+  const quiet = [
+    run('git commit --dry-run', { exit_code: 0 }),
+    run('git push --dry-run origin main', { exit_code: 0 }),
+    run('git commit -m x', { exit_code: 1 }), // nothing to commit
+    run('git commit -m x && make', { exit_code: 0 }), // the last command decides
+    run('git status', { exit_code: 0 }),
+    run('echo git push', { exit_code: 0 }),
+    { ...run('git push', { session_id: 'p1' }), args: { command: 'git push', background: true } },
+    { name: 'execute_code', args: { command: 'git push' }, result: {} },
+    undefined
+  ]
+  for (const p of quiet) assert.equal(P.gitLine(p), null, JSON.stringify(p))
+})
+
+test('wiring: git commit / push lines on success only, one bubble per event', () =>
+  withClock(1e12, async () => {
+    const pet = await mount()
+    pet.emit('tool.complete', run('git commit -m wip', { exit_code: 0 }))
+    assert.ok(P.COMMITTED.includes(pet.said.at(-1).text))
+    pet.emit('tool.complete', run('git push', { exit_code: 1, error: 'rejected' }))
+    assert.ok(P.SAD.includes(pet.said.at(-1).text))
+    pet.emit('tool.complete', run('git push', { exit_code: 0 }))
+    assert.ok(P.SHIPPED.includes(pet.said.at(-1).text))
+    pet.emit('tool.complete', run('git push', { exit_code: 0 }), { replayed: true })
+    assert.equal(pet.said.length, 3)
+  }))
+
+test('wiring: a passing test run right after 2+ red ones cheers and jumps; after 1 red run it stays quiet', () =>
+  withClock(1e12, async () => {
+    const pet = await mount()
+    const fail = run('pytest -q', { output: '1 failed', exit_code: 1, error: null })
+    const pass = run('pytest -q', { output: '9 passed', exit_code: 0, error: null })
+    pet.emit('tool.complete', fail) // SAD
+    pet.emit('tool.complete', pass) // quiet: one red run is no comeback
+    assert.equal(pet.said.length, 1)
+    pet.emit('tool.complete', fail) // SAD
+    pet.emit('tool.complete', fail) // TEST_STREAK
+    pet.emit('tool.complete', pass)
+    assert.ok(P.GREEN.includes(pet.said.at(-1).text))
+    assert.deepEqual(pet.reacted, [{ name: 'jump' }])
+    pet.emit('tool.complete', pass) // the streak was reset
+    assert.equal(pet.said.length, 4)
+  }))
+
+test('bumpStats / statsLine: per-day counters that reset when the day changes', () => {
+  const s = P.bumpStats(null, '2026-12-03', { tools: 1, failed: 1 })
+  assert.deepEqual(s, { day: '2026-12-03', tools: 1, failed: 1, tests: 0, snacks: 0 })
+  assert.deepEqual(P.bumpStats(s, '2026-12-03', { tools: 1, tests: 1 }), { day: '2026-12-03', tools: 2, failed: 1, tests: 1, snacks: 0 })
+  assert.deepEqual(P.bumpStats(s, '2026-12-04', { snacks: 1 }), { day: '2026-12-04', tools: 0, failed: 0, tests: 0, snacks: 1 })
+  const day = '2026-12-03'
+  assert.equal(P.statsLine({ day, tools: 85, failed: 3, tests: 4, snacks: 2 }, { day, turns: 12 }, day),
+    'Today: 12 turns · 85 tools · 3 failed · 4 test runs · 2 snacks 🍉')
+  assert.equal(P.statsLine({ day, tools: 1, failed: 0, tests: 1, snacks: 1 }, { day, turns: 1 }, day),
+    'Today: 1 turn · 1 tool · 0 failed · 1 test run · 1 snack 🍉')
+  assert.equal(P.statsLine(s, { day, turns: 5 }, '2026-12-04'), 'Today: 0 turns · 0 tools · 0 failed · 0 test runs · 0 snacks 🍉')
+  assert.equal(P.statsLine(null, null, day), 'Today: 0 turns · 0 tools · 0 failed · 0 test runs · 0 snacks 🍉')
+})
+
+test('wiring: ⌘K today\'s stats counts live turns, tools, failures, test runs and snacks; replays never count', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: new Date(2026, 5, 10, 14, 0) })
+  const pet = await mount()
+  assert.equal(pet.commands.stats.id, 'capy-plus.stats')
+  pet.emit('message.complete', {})
+  pet.emit('message.complete', {}, { replayed: true })
+  pet.emit('tool.complete', run('ls', { exit_code: 0 }))
+  pet.emit('tool.complete', run('pytest', { exit_code: 1 }))
+  pet.emit('tool.complete', run('pytest', { exit_code: 1 }), { replayed: true })
+  pet.palette.feed()
+  pet.palette.stats()
+  assert.equal(pet.said.at(-1).text, 'Today: 1 turn · 2 tools · 1 failed · 1 test run · 1 snack 🍉')
+  assert.equal(pet.said.at(-1).ttlMs, 8000)
+  t.mock.timers.setTime(new Date(2026, 5, 11, 9, 0).getTime())
+  pet.palette.stats()
+  assert.equal(pet.said.at(-1).text, 'Today: 0 turns · 0 tools · 0 failed · 0 test runs · 0 snacks 🍉')
+  const other = await mount({ slug: 'someone-else' })
+  other.palette.stats()
+  assert.equal(other.said.length, 0)
+  assert.deepEqual(other.notified.at(-1), { kind: 'info', message: 'Today: 0 turns · 0 tools · 0 failed · 0 test runs · 0 snacks 🍉' })
+})
+
+test('stretchDue: 50 min into a session, at most once an hour', () => {
+  const m = 60_000
+  assert.ok(!P.stretchDue(49 * m, 0, -Infinity))
+  assert.ok(P.stretchDue(50 * m, 0, -Infinity))
+  assert.ok(!P.stretchDue(100 * m, 0, 41 * m))
+  assert.ok(P.stretchDue(101 * m, 0, 41 * m))
+  assert.ok(!P.stretchDue(1e12, null, -Infinity), 'no session yet')
+})
+
+test('wiring: a stretch line after 50 min of near-continuous work, once an hour, below milestones', async t => {
+  const start = new Date(2026, 5, 10, 14, 0).getTime()
+  t.mock.timers.enable({ apis: ['Date'], now: start })
+  const at = min => t.mock.timers.setTime(start + min * 60_000)
+  const stretched = pet => P.STRETCH.includes(pet.said.at(-1).text)
+  const pet = await mount()
+  pet.busy.set(true)
+  at(30), pet.busy.set(false)
+  at(35), pet.busy.set(true) // a 5 min gap keeps the session going
+  at(49), pet.emit('message.complete', {})
+  assert.ok(!stretched(pet))
+  pet.store.set('tally', { day: '2026-06-10', turns: 9 })
+  at(51), pet.emit('message.complete', {})
+  assert.match(pet.said.at(-1).text, /^That's 10 tasks today/, 'a snack milestone keeps its turn')
+  at(52), pet.emit('message.complete', {})
+  assert.ok(stretched(pet), 'the stretch takes the next turn')
+  at(100), pet.emit('message.complete', {})
+  assert.ok(!stretched(pet), 'at most once an hour')
+  at(112), pet.emit('message.complete', {})
+  assert.ok(stretched(pet))
+
+  const fresh = await mount()
+  fresh.busy.set(true)
+  at(40), fresh.busy.set(false)
+  at(51), fresh.busy.set(true) // 11 min off: a new session
+  at(95), fresh.emit('message.complete', {})
+  assert.ok(!stretched(fresh))
+  at(101), fresh.emit('message.complete', {})
+  assert.ok(stretched(fresh))
+})
+
+test('wiring: ⌘K toggle stretch reminders (on by default) confirms with a bubble', async t => {
+  const start = new Date(2026, 5, 10, 14, 0).getTime()
+  t.mock.timers.enable({ apis: ['Date'], now: start })
+  const pet = await mount()
+  assert.equal(pet.commands.stretch.id, 'capy-plus.stretch')
+  pet.palette.stretch()
+  assert.equal(pet.store.get('stretch'), false)
+  assert.equal(pet.said.length, 1)
+  pet.busy.set(true)
+  t.mock.timers.setTime(start + 55 * 60_000)
+  pet.emit('message.complete', {})
+  assert.ok(!P.STRETCH.includes(pet.said.at(-1).text))
+  pet.palette.stretch()
+  assert.equal(pet.store.get('stretch'), true)
+  pet.emit('message.complete', {})
+  assert.ok(P.STRETCH.includes(pet.said.at(-1).text))
+})
 
 test('wiring: a turn that ends without message.complete (interrupted) forgets its running calls', () =>
   withClock(1e12, async clock => {
